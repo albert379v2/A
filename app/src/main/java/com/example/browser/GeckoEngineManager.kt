@@ -133,7 +133,7 @@ class GeckoEngineManager(
         makeActive: Boolean = false
     ) {
         if (liveTabs.containsKey(profile.id)) {
-            proxyBridge.updateProxyConfig(profile.contextId, profile.toProxyConfig())
+            proxyBridge.updateProfileSpec(profile)
             if (makeActive) {
                 setVisibleTab(profile.id, false)
             }
@@ -190,8 +190,12 @@ class GeckoEngineManager(
             )
         }
 
-        // Load saved URL into this isolated session
-        session.loadUri(profile.currentUrl)
+        // Load saved URL only after proxy_router & privacy WebExtension is installed
+        proxyBridge.whenReady {
+            if (liveTabs.containsKey(profile.id)) {
+                session.loadUri(profile.currentUrl)
+            }
+        }
         applyVisibility()
     }
 

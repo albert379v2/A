@@ -112,10 +112,10 @@ class ExampleRobolectricTest {
     fun persistsDeviceSpoofIncognitoLocaleAndProxyOnNewTabConfig() = runTest {
         val created = repository.createNewTabWithConfig(
             com.example.data.NewTabProfileConfig(
-                label = "Pixel VIP",
+                label = "POCO VIP",
                 initialUrl = "browserleaks.com",
                 isIncognito = true,
-                devicePreset = com.example.data.DevicePreset.PIXEL_9_PRO,
+                devicePreset = com.example.data.DevicePreset.POCO_F4,
                 locale = com.example.data.ProfileLocale.EN_US,
                 antiFingerprint = true,
                 blockWebRtc = true,
@@ -129,7 +129,9 @@ class ExampleRobolectricTest {
 
         assertTrue(created.isIncognito)
         assertEquals("https://browserleaks.com", created.currentUrl)
-        assertEquals(com.example.data.DevicePreset.PIXEL_9_PRO, created.toDevicePreset())
+        assertEquals(com.example.data.DevicePreset.POCO_F4, created.toDevicePreset())
+        assertEquals("Adreno (TM) 650", created.toDevicePreset().webglRenderer)
+        assertEquals(8, created.toDevicePreset().hardwareConcurrency)
         assertTrue(created.resolvedUserAgent().contains("Firefox/143.0"))
         assertTrue(created.resolvedUserAgent().contains("Gecko/143.0"))
         assertEquals("en-US", created.localeCode)
@@ -137,6 +139,10 @@ class ExampleRobolectricTest {
         assertTrue(created.blockWebRtc)
         assertEquals(ProxyType.HTTP, created.toProxyConfig().type)
         assertEquals("10.0.0.5", created.proxyHost)
+
+        // Legacy preset names from earlier builds map cleanly to SD 870 presets
+        assertEquals(com.example.data.DevicePreset.POCO_F3, com.example.data.DevicePreset.fromString("PIXEL_8_PRO"))
+        assertEquals(com.example.data.DevicePreset.ONEPLUS_9R, com.example.data.DevicePreset.fromString("ONEPLUS_12"))
     }
 
     @Test
@@ -148,7 +154,7 @@ class ExampleRobolectricTest {
             config = com.example.data.NewTabProfileConfig(
                 label = "Perfil Editado",
                 isIncognito = true,
-                devicePreset = com.example.data.DevicePreset.GALAXY_S24_ULTRA,
+                devicePreset = com.example.data.DevicePreset.REALME_GT_NEO2,
                 locale = com.example.data.ProfileLocale.EN_US,
                 antiFingerprint = false,
                 blockWebRtc = false,
@@ -163,7 +169,7 @@ class ExampleRobolectricTest {
 
         assertEquals("Perfil Editado", updated.label)
         assertTrue(updated.isIncognito)
-        assertEquals(com.example.data.DevicePreset.GALAXY_S24_ULTRA, updated.toDevicePreset())
+        assertEquals(com.example.data.DevicePreset.REALME_GT_NEO2, updated.toDevicePreset())
         assertEquals("en-US", updated.localeCode)
         assertFalse(updated.antiFingerprint)
         assertFalse(updated.blockWebRtc)

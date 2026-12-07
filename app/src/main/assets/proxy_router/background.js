@@ -6,6 +6,63 @@ let activeContextId = "";
 const tabToContext = {};
 const cookieStoreToContext = {};
 let nativePort = null;
+let registeredPreSpoof = null;
+let lastPreSpoofJson = "";
+let preSpoofSeq = 0;
+
+function shouldBlockWebRtcForActive() {
+  const activeSpoof = activeContextId ? spoofsByContext[activeContextId] : null;
+  if (activeSpoof && typeof activeSpoof.blockWebRtc === "boolean") {
+    return activeSpoof.blockWebRtc;
+  }
+  const values = Object.values(spoofsByContext);
+  if (values.length > 0 && typeof values[0].blockWebRtc === "boolean") {
+    return values[0].blockWebRtc;
+  }
+  return true;
+}
+
+function syncWebRtcPrivacy() {
+  if (!browser.privacy || !browser.privacy.network) return;
+  const block = shouldBlockWebRtcForActive();
+  try {
+    browser.privacy.network.peerConnectionEnabled.set({ value: !block });
+  } catch (e) {}
+  try {
+    browser.privacy.network.webRTCIPHandlingPolicy.set({
+      value: block ? "disable_non_proxied_udp" : "default"
+    });
+  } catch (e) {}
+}
+
+async function syncPreSpoofContentScript() {
+  if (!browser.contentScripts || !browser.contentScripts.register) return;
+  const activeSpoof = activeContextId ? spoofsByContext[activeContextId] : null;
+  if (!activeSpoof) return;
+  const json = JSON.stringify(activeSpoof);
+  if (json === lastPreSpoofJson) return;
+  lastPreSpoofJson = json;
+  const seq = ++preSpoofSeq;
+  try {
+    const prev = registeredPreSpoof;
+    registeredPreSpoof = null;
+    if (prev) {
+      await prev.unregister();
+    }
+    if (seq !== preSpoofSeq) return;
+    registeredPreSpoof = await browser.contentScripts.register({
+      matches: ["<all_urls>"],
+      allFrames: true,
+      matchAboutBlank: true,
+      runAt: "document_start",
+      js: [{
+        code: `try { window.__vaultTabPreSpoof = ${json}; if (typeof window.__vaultTabUpdateCfg === "function") window.__vaultTabUpdateCfg(window.__vaultTabPreSpoof); } catch (e) {}`
+      }]
+    });
+  } catch (e) {}
+}
+
+syncWebRtcPrivacy();
 
 function connectHostPort() {
   try {
@@ -22,6 +79,8 @@ function connectHostPort() {
         if (typeof msg.activeContextId === "string") {
           activeContextId = msg.activeContextId;
         }
+        syncWebRtcPrivacy();
+        syncPreSpoofContentScript();
       } else if (msg.type === "bindCookieStore" && msg.cookieStoreId && msg.contextId) {
         cookieStoreToContext[msg.cookieStoreId] = msg.contextId;
       }

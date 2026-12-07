@@ -9,6 +9,7 @@
   },
   "permissions": [
     "proxy",
+    "privacy",
     "webRequest",
     "webRequestBlocking",
     "tabs",
@@ -25,7 +26,7 @@
       "matches": ["<all_urls>"],
       "match_about_blank": true,
       "run_at": "document_start",
-      "all_frames": false,
+      "all_frames": true,
       "js": ["content_probe.js"]
     }
   ]

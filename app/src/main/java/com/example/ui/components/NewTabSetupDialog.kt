@@ -86,7 +86,7 @@ fun NewTabSetupDialog(
     var label by remember(suggestedSlot) { mutableStateOf("Contenedor $suggestedSlot") }
     var initialUrl by remember { mutableStateOf(TabProfileRepository.DEFAULT_HOME_URL) }
     var isIncognito by remember { mutableStateOf(false) }
-    var devicePreset by remember { mutableStateOf(DevicePreset.PIXEL_8_PRO) }
+    var devicePreset by remember { mutableStateOf(DevicePreset.POCO_F3) }
     var customUa by remember { mutableStateOf("") }
     var locale by remember { mutableStateOf(ProfileLocale.ES_ES) }
     var antiFingerprint by remember { mutableStateOf(true) }

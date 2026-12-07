@@ -101,7 +101,44 @@ class ProxyBridgeManager {
     private var installedExtension: WebExtension? = null
 
     @Volatile
+    private var isExtensionReady: Boolean = false
+
+    private val readyCallbacks = Collections.synchronizedList(mutableListOf<() -> Unit>())
+
+    @Volatile
     private var hostPort: WebExtension.Port? = null
+
+    fun whenReady(action: () -> Unit) {
+        if (isExtensionReady) {
+            action()
+            return
+        }
+        var runNow = false
+        synchronized(readyCallbacks) {
+            if (isExtensionReady) {
+                runNow = true
+            } else {
+                readyCallbacks.add(action)
+            }
+        }
+        if (runNow) {
+            action()
+        }
+    }
+
+    private fun markReadyAndDrain() {
+        val pending: List<() -> Unit>
+        synchronized(readyCallbacks) {
+            isExtensionReady = true
+            pending = readyCallbacks.toList()
+            readyCallbacks.clear()
+        }
+        if (pending.isNotEmpty()) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                pending.forEach { cb -> cb() }
+            }
+        }
+    }
 
     fun install(runtime: GeckoRuntime, onReady: (() -> Unit)? = null) {
         runtime.webExtensionController
@@ -121,11 +158,13 @@ class ProxyBridgeManager {
                             }
                         }
                         pushStateToExtension()
-                        onReady?.invoke()
                     }
+                    markReadyAndDrain()
+                    onReady?.invoke()
                 },
                 { error ->
                     Log.e(TAG, "Failed to install proxy_router WebExtension", error)
+                    markReadyAndDrain()
                 }
             )
     }

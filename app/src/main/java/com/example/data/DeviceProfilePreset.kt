@@ -16,7 +16,7 @@ enum class DevicePreset(
     val pixelRatio: Float
 ) {
     NATIVE(
-        displayName = "Nativo (Firefox GeckoView real)",
+        displayName = "Nativo (Snapdragon 870 · Firefox real)",
         shortBadge = "Nativo",
         userAgent = "",
         platform = "",
@@ -28,82 +28,82 @@ enum class DevicePreset(
         screenHeight = 0,
         pixelRatio = 0f
     ),
-    PIXEL_8_PRO(
-        displayName = "Pixel 8 Pro · Firefox 143 (Android 14)",
-        shortBadge = "Pixel 8 Pro",
-        userAgent = "Mozilla/5.0 (Android 14; Mobile; rv:143.0) Gecko/143.0 Firefox/143.0",
-        platform = "",
-        hardwareConcurrency = 8,
-        deviceMemoryGb = 0,
-        webglVendor = "ARM",
-        webglRenderer = "Mali-G715 Immortalis MC10",
-        screenWidth = 412,
-        screenHeight = 915,
-        pixelRatio = 3.0f
-    ),
-    GALAXY_S24_ULTRA(
-        displayName = "Galaxy S24 Ultra · Firefox 143 (Android 14)",
-        shortBadge = "Galaxy S24U",
-        userAgent = "Mozilla/5.0 (Android 14; Mobile; rv:143.0) Gecko/143.0 Firefox/143.0",
-        platform = "",
-        hardwareConcurrency = 8,
-        deviceMemoryGb = 0,
-        webglVendor = "Qualcomm",
-        webglRenderer = "Adreno (TM) 750",
-        screenWidth = 384,
-        screenHeight = 854,
-        pixelRatio = 3.0f
-    ),
-    XIAOMI_14(
-        displayName = "Xiaomi 14 · Firefox 143 (Android 14)",
-        shortBadge = "Xiaomi 14",
-        userAgent = "Mozilla/5.0 (Android 14; Mobile; rv:143.0) Gecko/143.0 Firefox/143.0",
-        platform = "",
-        hardwareConcurrency = 8,
-        deviceMemoryGb = 0,
-        webglVendor = "Qualcomm",
-        webglRenderer = "Adreno (TM) 750",
-        screenWidth = 400,
-        screenHeight = 888,
-        pixelRatio = 3.0f
-    ),
-    ONEPLUS_12(
-        displayName = "OnePlus 12 · Firefox 143 (Android 15)",
-        shortBadge = "OnePlus 12",
-        userAgent = "Mozilla/5.0 (Android 15; Mobile; rv:143.0) Gecko/143.0 Firefox/143.0",
-        platform = "",
-        hardwareConcurrency = 8,
-        deviceMemoryGb = 0,
-        webglVendor = "Qualcomm",
-        webglRenderer = "Adreno (TM) 750",
-        screenWidth = 412,
-        screenHeight = 919,
-        pixelRatio = 3.5f
-    ),
-    PIXEL_9_PRO(
-        displayName = "Pixel 9 Pro · Firefox 143 (Android 15)",
-        shortBadge = "Pixel 9 Pro",
-        userAgent = "Mozilla/5.0 (Android 15; Mobile; rv:143.0) Gecko/143.0 Firefox/143.0",
-        platform = "",
-        hardwareConcurrency = 8,
-        deviceMemoryGb = 0,
-        webglVendor = "ARM",
-        webglRenderer = "Mali-G715",
-        screenWidth = 412,
-        screenHeight = 924,
-        pixelRatio = 3.0f
-    ),
-    REDMI_NOTE_13(
-        displayName = "Redmi Note 13 · Firefox 143 (Android 13)",
-        shortBadge = "Redmi Note 13",
+    POCO_F3(
+        displayName = "POCO F3 · SD 870 · Firefox 143 (Android 13)",
+        shortBadge = "POCO F3",
         userAgent = "Mozilla/5.0 (Android 13; Mobile; rv:143.0) Gecko/143.0 Firefox/143.0",
         platform = "",
-        hardwareConcurrency = 6,
+        hardwareConcurrency = 8,
         deviceMemoryGb = 0,
         webglVendor = "Qualcomm",
-        webglRenderer = "Adreno (TM) 610",
+        webglRenderer = "Adreno (TM) 650",
         screenWidth = 393,
         screenHeight = 873,
+        pixelRatio = 2.75f
+    ),
+    POCO_F4(
+        displayName = "POCO F4 · SD 870 · Firefox 143 (Android 14)",
+        shortBadge = "POCO F4",
+        userAgent = "Mozilla/5.0 (Android 14; Mobile; rv:143.0) Gecko/143.0 Firefox/143.0",
+        platform = "",
+        hardwareConcurrency = 8,
+        deviceMemoryGb = 0,
+        webglVendor = "Qualcomm",
+        webglRenderer = "Adreno (TM) 650",
+        screenWidth = 393,
+        screenHeight = 873,
+        pixelRatio = 3.0f
+    ),
+    XIAOMI_12X(
+        displayName = "Xiaomi 12X · SD 870 · Firefox 143 (Android 13)",
+        shortBadge = "Xiaomi 12X",
+        userAgent = "Mozilla/5.0 (Android 13; Mobile; rv:143.0) Gecko/143.0 Firefox/143.0",
+        platform = "",
+        hardwareConcurrency = 8,
+        deviceMemoryGb = 0,
+        webglVendor = "Qualcomm",
+        webglRenderer = "Adreno (TM) 650",
+        screenWidth = 360,
+        screenHeight = 800,
+        pixelRatio = 3.0f
+    ),
+    ONEPLUS_9R(
+        displayName = "OnePlus 9R · SD 870 · Firefox 143 (Android 14)",
+        shortBadge = "OnePlus 9R",
+        userAgent = "Mozilla/5.0 (Android 14; Mobile; rv:143.0) Gecko/143.0 Firefox/143.0",
+        platform = "",
+        hardwareConcurrency = 8,
+        deviceMemoryGb = 0,
+        webglVendor = "Qualcomm",
+        webglRenderer = "Adreno (TM) 650",
+        screenWidth = 412,
+        screenHeight = 915,
+        pixelRatio = 2.625f
+    ),
+    REALME_GT_NEO2(
+        displayName = "Realme GT Neo2 · SD 870 · Firefox 143 (Android 13)",
+        shortBadge = "GT Neo2",
+        userAgent = "Mozilla/5.0 (Android 13; Mobile; rv:143.0) Gecko/143.0 Firefox/143.0",
+        platform = "",
+        hardwareConcurrency = 8,
+        deviceMemoryGb = 0,
+        webglVendor = "Qualcomm",
+        webglRenderer = "Adreno (TM) 650",
+        screenWidth = 384,
+        screenHeight = 854,
+        pixelRatio = 2.8125f
+    ),
+    MOTO_EDGE_20_PRO(
+        displayName = "Moto Edge 20 Pro · SD 870 · Firefox 143 (Android 12)",
+        shortBadge = "Edge 20 Pro",
+        userAgent = "Mozilla/5.0 (Android 12; Mobile; rv:143.0) Gecko/143.0 Firefox/143.0",
+        platform = "",
+        hardwareConcurrency = 8,
+        deviceMemoryGb = 0,
+        webglVendor = "Qualcomm",
+        webglRenderer = "Adreno (TM) 650",
+        screenWidth = 412,
+        screenHeight = 915,
         pixelRatio = 2.75f
     ),
     CUSTOM(
@@ -114,28 +114,33 @@ enum class DevicePreset(
         hardwareConcurrency = 8,
         deviceMemoryGb = 0,
         webglVendor = "Qualcomm",
-        webglRenderer = "Adreno (TM) 730",
-        screenWidth = 412,
-        screenHeight = 915,
+        webglRenderer = "Adreno (TM) 650",
+        screenWidth = 393,
+        screenHeight = 873,
         pixelRatio = 2.75f
     );
 
     companion object {
         fun fromString(value: String): DevicePreset {
-            if (value.equals("IPHONE_15_PRO", ignoreCase = true)) {
-                return PIXEL_9_PRO
+            return when (value.uppercase()) {
+                "PIXEL_8_PRO" -> POCO_F3
+                "PIXEL_9_PRO", "IPHONE_15_PRO" -> POCO_F4
+                "XIAOMI_14" -> XIAOMI_12X
+                "ONEPLUS_12" -> ONEPLUS_9R
+                "GALAXY_S24_ULTRA" -> REALME_GT_NEO2
+                "REDMI_NOTE_13" -> MOTO_EDGE_20_PRO
+                else -> entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: NATIVE
             }
-            return entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: NATIVE
         }
 
         fun randomPhonePreset(): DevicePreset {
             val pool = listOf(
-                PIXEL_8_PRO,
-                GALAXY_S24_ULTRA,
-                XIAOMI_14,
-                ONEPLUS_12,
-                PIXEL_9_PRO,
-                REDMI_NOTE_13
+                POCO_F3,
+                POCO_F4,
+                XIAOMI_12X,
+                ONEPLUS_9R,
+                REALME_GT_NEO2,
+                MOTO_EDGE_20_PRO
             )
             return pool[Random.nextInt(pool.size)]
         }
@@ -159,7 +164,7 @@ data class NewTabProfileConfig(
     val label: String,
     val initialUrl: String = TabProfileRepository.DEFAULT_HOME_URL,
     val isIncognito: Boolean = false,
-    val devicePreset: DevicePreset = DevicePreset.PIXEL_8_PRO,
+    val devicePreset: DevicePreset = DevicePreset.POCO_F3,
     val customUserAgent: String = "",
     val locale: ProfileLocale = ProfileLocale.ES_ES,
     val antiFingerprint: Boolean = true,

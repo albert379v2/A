@@ -8,6 +8,7 @@ import android.widget.FrameLayout
 import com.example.data.ProxyConfig
 import com.example.data.TabProfileEntity
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoResult
@@ -40,9 +41,9 @@ interface TabSessionListener {
  * Manages the singleton GeckoRuntime and up to 10 simultaneous in-memory
  * GeckoView + GeckoSession instances inside a single FrameLayout container.
  *
- * Switching tabs toggles View.VISIBLE / View.GONE on the pre-attached GeckoView
- * instances so active sessions, DOM state, and scroll positions are preserved
- * instantaneously in RAM without ever reloading pages.
+ * Uses BACKEND_TEXTURE_VIEW so multiple stacked GeckoViews inside a FrameLayout
+ * never suffer SurfaceView window punch-through or multi-surface Z-order black
+ * screens when toggling View.VISIBLE / View.GONE.
  */
 class GeckoEngineManager(
     context: Context,
@@ -125,10 +126,23 @@ class GeckoEngineManager(
         applyVisibility()
     }
 
-    fun ensureTabSession(profile: TabProfileEntity, activityContext: Context) {
+    fun ensureTabSession(
+        profile: TabProfileEntity,
+        activityContext: Context,
+        makeActive: Boolean = false
+    ) {
         if (liveTabs.containsKey(profile.id)) {
             proxyBridge.updateProxyConfig(profile.contextId, profile.toProxyConfig())
+            if (makeActive) {
+                setVisibleTab(profile.id, false)
+            }
             return
+        }
+
+        if (makeActive) {
+            currentVisibleTabId = profile.id
+            isGridVisible = false
+            proxyBridge.setActiveContextId(profile.contextId)
         }
 
         val settingsBuilder = GeckoSessionSettings.Builder()
@@ -149,9 +163,11 @@ class GeckoEngineManager(
         proxyBridge.registerSession(session, profile)
         session.open(rt)
 
+        val shouldShow = !isGridVisible && profile.id == currentVisibleTabId
         val geckoView = GeckoView(activityContext).apply {
-            coverUntilFirstPaint(0xFF17171A.toInt())
-            visibility = View.GONE
+            setBackgroundColor(0xFF17171A.toInt())
+            setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW)
+            visibility = if (shouldShow) View.VISIBLE else View.GONE
             setSession(session)
         }
 
@@ -190,7 +206,15 @@ class GeckoEngineManager(
     private fun applyVisibility() {
         liveTabs.forEach { (id, holder) ->
             val shouldShow = !isGridVisible && id == currentVisibleTabId
-            holder.geckoView.visibility = if (shouldShow) View.VISIBLE else View.GONE
+            val targetVisibility = if (shouldShow) View.VISIBLE else View.GONE
+            if (holder.geckoView.visibility != targetVisibility) {
+                holder.geckoView.visibility = targetVisibility
+            }
+            holder.session.setActive(shouldShow)
+            if (shouldShow) {
+                holder.geckoView.bringToFront()
+                holder.geckoView.requestLayout()
+            }
         }
     }
 
@@ -273,23 +297,25 @@ class GeckoEngineManager(
         ) {
             return null
         }
-        return suspendCancellableCoroutine { continuation ->
-            try {
-                holder.geckoView.capturePixels().accept(
-                    { bitmap ->
-                        if (continuation.isActive) {
-                            continuation.resume(bitmap)
+        return withTimeoutOrNull(400L) {
+            suspendCancellableCoroutine { continuation ->
+                try {
+                    holder.geckoView.capturePixels().accept(
+                        { bitmap ->
+                            if (continuation.isActive) {
+                                continuation.resume(bitmap)
+                            }
+                        },
+                        { _ ->
+                            if (continuation.isActive) {
+                                continuation.resume(null)
+                            }
                         }
-                    },
-                    { _ ->
-                        if (continuation.isActive) {
-                            continuation.resume(null)
-                        }
+                    )
+                } catch (_: Throwable) {
+                    if (continuation.isActive) {
+                        continuation.resume(null)
                     }
-                )
-            } catch (_: Throwable) {
-                if (continuation.isActive) {
-                    continuation.resume(null)
                 }
             }
         }

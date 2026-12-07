@@ -8,9 +8,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -127,7 +125,8 @@ private fun VaultBrowserRoot(
     LaunchedEffect(uiState.openTabs, uiState.isInitialized) {
         if (uiState.isInitialized) {
             uiState.openTabs.forEach { tab ->
-                engineManager.ensureTabSession(tab, activity)
+                val shouldBeActive = !uiState.showTabGrid && tab.id == uiState.activeTabId
+                engineManager.ensureTabSession(tab, activity, makeActive = shouldBeActive)
             }
             engineManager.setVisibleTab(uiState.activeTabId, uiState.showTabGrid)
         }
@@ -184,7 +183,8 @@ private fun VaultBrowserRoot(
                 .fillMaxSize()
                 .navigationBarsPadding()
         ) {
-            BrowserTopBar(
+            if (!uiState.showTabGrid) {
+                BrowserTopBar(
                 activeTab = activeTab,
                 liveState = activeLiveState,
                 openTabCount = uiState.openTabs.size,
@@ -278,22 +278,23 @@ private fun VaultBrowserRoot(
                         }
                     }
                 },
-                onCloseFindInPage = {
-                    activeTab?.let { engineManager.clearFindInPage(it.id) }
-                    viewModel.closeFindInPage()
-                }
-            )
+                    onCloseFindInPage = {
+                        activeTab?.let { engineManager.clearFindInPage(it.id) }
+                        viewModel.closeFindInPage()
+                    }
+                )
+            }
 
             // Persistent FrameLayout holding all live GeckoView instances in memory
             AndroidView(
                 factory = { ctx ->
-                    FrameLayout(ctx).also { frame ->
-                        engineManager.attachContainer(frame)
+                    FrameLayout(ctx).apply {
+                        setBackgroundColor(0xFF17171A.toInt())
+                        engineManager.attachContainer(this)
                     }
                 },
                 update = { frame ->
                     engineManager.attachContainer(frame)
-                    engineManager.setVisibleTab(uiState.activeTabId, uiState.showTabGrid)
                 },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -301,47 +302,47 @@ private fun VaultBrowserRoot(
             )
         }
 
-        // 2-Column Dark Tab Manager Grid Overlay
-        AnimatedVisibility(
-            visible = uiState.showTabGrid,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            TabManagerGridScreen(
-                openTabs = uiState.openTabs,
-                archivedProfiles = uiState.archivedProfiles,
-                activeTabId = uiState.activeTabId,
-                liveStates = uiState.liveStates,
-                thumbnails = uiState.thumbnails,
-                canCreateNewTab = uiState.canCreateNewTab,
-                onSelectTab = { tab ->
-                    viewModel.selectTab(tab.id)
-                },
-                onCreateNewTab = {
-                    viewModel.requestNewTabSetup()
-                },
-                onRequestCloseTab = { tab ->
-                    viewModel.requestCloseTab(tab)
-                },
-                onEditTabConfig = { tab ->
-                    viewModel.openTabConfig(tab)
-                },
-                onRestoreArchived = { archived ->
-                    viewModel.restoreArchivedProfile(archived.id) { restored ->
-                        engineManager.ensureTabSession(restored, activity)
-                        engineManager.setVisibleTab(restored.id, false)
+        // 2-Column Dark Tab Manager Grid Overlay (opaque surface prevents bleed/click-through)
+        if (uiState.showTabGrid) {
+            Surface(
+                color = ObsidianBg,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                TabManagerGridScreen(
+                    openTabs = uiState.openTabs,
+                    archivedProfiles = uiState.archivedProfiles,
+                    activeTabId = uiState.activeTabId,
+                    liveStates = uiState.liveStates,
+                    thumbnails = uiState.thumbnails,
+                    canCreateNewTab = uiState.canCreateNewTab,
+                    onSelectTab = { tab ->
+                        viewModel.selectTab(tab.id)
+                    },
+                    onCreateNewTab = {
+                        viewModel.requestNewTabSetup()
+                    },
+                    onRequestCloseTab = { tab ->
+                        viewModel.requestCloseTab(tab)
+                    },
+                    onEditTabConfig = { tab ->
+                        viewModel.openTabConfig(tab)
+                    },
+                    onRestoreArchived = { archived ->
+                        viewModel.restoreArchivedProfile(archived.id) { restored ->
+                            engineManager.ensureTabSession(restored, activity, makeActive = true)
+                            engineManager.setVisibleTab(restored.id, false)
+                        }
+                    },
+                    onDeleteArchived = { archived ->
+                        viewModel.deleteArchivedProfile(archived.id) { deleted ->
+                            engineManager.clearContextStorageOnly(deleted.contextId)
+                        }
+                    },
+                    onReturnToActiveTab = {
+                        viewModel.setTabGridVisible(false)
                     }
-                },
-                onDeleteArchived = { archived ->
-                    viewModel.deleteArchivedProfile(archived.id) { deleted ->
-                        engineManager.clearContextStorageOnly(deleted.contextId)
-                    }
-                },
-                onReturnToActiveTab = {
-                    viewModel.setTabGridVisible(false)
-                }
-            )
+                )
+            }
         }
 
         // Per-Tab Label & Proxy Config Dialog
@@ -375,7 +376,7 @@ private fun VaultBrowserRoot(
                 onDismiss = { viewModel.dismissNewTabSetup() },
                 onCreateTab = { config ->
                     viewModel.createNewTabWithConfig(config) { created ->
-                        engineManager.ensureTabSession(created, activity)
+                        engineManager.ensureTabSession(created, activity, makeActive = true)
                         engineManager.setVisibleTab(created.id, false)
                     }
                 }

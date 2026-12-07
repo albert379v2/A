@@ -70,12 +70,15 @@ async function resolveContextId(requestDetails) {
     return tabToContext[tabId];
   }
   try {
-    const res = await browser.runtime.sendNativeMessage(NATIVE_HOST, {
-      type: "resolve",
-      tabId: tabId,
-      cookieStoreId: storeId,
-      url: requestDetails.url || ""
-    });
+    const res = await Promise.race([
+      browser.runtime.sendNativeMessage(NATIVE_HOST, {
+        type: "resolve",
+        tabId: tabId,
+        cookieStoreId: storeId,
+        url: requestDetails.url || ""
+      }),
+      new Promise((resolve) => setTimeout(() => resolve(null), 150))
+    ]);
     if (res && res.contextId) {
       if (tabId >= 0) tabToContext[tabId] = res.contextId;
       if (storeId && storeId !== "firefox-default") {

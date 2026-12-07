@@ -273,10 +273,28 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             repository.clearTabTransientFiles(tab.profileDirName, tab.contextId)
             thumbnailsFlow.update { it - tab.id }
             onCleared()
-            statusMessageFlow.value = getApplication<Application>().getString(
-                R.string.tab_data_cleared_msg,
-                tab.label
-            )
+        }
+    }
+
+    fun purgeContextAfterGeckoClear(contextId: String?, label: String? = null) {
+        viewModelScope.launch {
+            val freedFirst = repository.purgeContextDiskArtifacts(contextId, wipeCaches = true)
+            kotlinx.coroutines.delay(350L)
+            val freedSecond = repository.purgeContextDiskArtifacts(contextId, wipeCaches = true)
+            val totalFreed = freedFirst + freedSecond
+            if (label != null) {
+                val freedMb = totalFreed / (1024.0 * 1024.0)
+                statusMessageFlow.value = if (freedMb >= 0.1) {
+                    String.format(
+                        java.util.Locale.US,
+                        "Datos y caché de \"%s\" eliminados (%.1f MB liberados)",
+                        label,
+                        freedMb
+                    )
+                } else {
+                    getApplication<Application>().getString(R.string.tab_data_cleared_msg, label)
+                }
+            }
         }
     }
 
@@ -318,7 +336,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         closingTabFlow.value = null
     }
 
-    fun confirmCloseTab(tabId: String, wipeData: Boolean, onClosed: (TabProfileEntity) -> Unit) {
+    fun confirmCloseTab(
+        tabId: String,
+        wipeData: Boolean,
+        onClosed: (closed: TabProfileEntity, hasRemainingProfiles: Boolean) -> Unit
+    ) {
         viewModelScope.launch {
             val closed = repository.closeTab(tabId, wipeData)
             closingTabFlow.value = null
@@ -334,7 +356,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         showTabGridFlow.value = true
                     }
                 }
-                onClosed(closed)
+                val hasRemainingProfiles = repository.getAllContextIds().isNotEmpty()
+                onClosed(closed, hasRemainingProfiles)
             }
         }
     }
@@ -351,13 +374,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun deleteArchivedProfile(tabId: String, onDeleted: (TabProfileEntity) -> Unit) {
+    fun deleteArchivedProfile(
+        tabId: String,
+        onDeleted: (deleted: TabProfileEntity, hasRemainingProfiles: Boolean) -> Unit
+    ) {
         viewModelScope.launch {
             val deleted = repository.deleteArchivedProfile(tabId)
             thumbnailsFlow.update { it - tabId }
             liveStatesFlow.update { it - tabId }
             if (deleted != null) {
-                onDeleted(deleted)
+                val hasRemainingProfiles = repository.getAllContextIds().isNotEmpty()
+                onDeleted(deleted, hasRemainingProfiles)
             }
         }
     }

@@ -171,4 +171,37 @@ class ExampleRobolectricTest {
         assertEquals(9050, updated.proxyPort)
         assertEquals(777111, updated.fingerprintSeed)
     }
+
+    @Test
+    fun recreatesSlotWithUniqueContextIdAndPurgesGeckoStorageFolders() = runTest {
+        val first = repository.createNewTab()!!
+        val firstSafeId = storageManager.toGeckoSafeContextId(first.contextId)
+
+        // Simulate GeckoView writing origin-attributed storage and doomed cache files on disk
+        val mozillaProfile = java.io.File(context.filesDir, "mozilla/test.default/storage/default")
+        val targetOriginDir = java.io.File(
+            mozillaProfile,
+            "https+++example.com^geckoViewSessionContextId=$firstSafeId"
+        ).apply { mkdirs() }
+        java.io.File(targetOriginDir, "idb.sqlite").writeBytes(ByteArray(4096))
+
+        val doomedCacheDir = java.io.File(context.cacheDir, "cache2/doomed").apply { mkdirs() }
+        java.io.File(doomedCacheDir, "entry1").writeBytes(ByteArray(2048))
+
+        // Wipe first tab and purge disk artifacts
+        repository.closeTab(first.id, wipeData = true)
+        val freed = repository.purgeContextDiskArtifacts(first.contextId, wipeCaches = true)
+
+        assertTrue("Purge should reclaim disk bytes", freed >= 6144L)
+        assertFalse("Origin folder for deleted context must be removed", targetOriginDir.exists())
+        assertFalse("Doomed cache folder must be removed", doomedCacheDir.exists())
+
+        // Recreating a tab in slot 1 must assign a fresh unique contextId
+        val second = repository.createNewTab()!!
+        assertEquals(first.slotNumber, second.slotNumber)
+        assertFalse(
+            "Reused slot must receive a distinct contextId to avoid cross-contamination",
+            first.contextId == second.contextId
+        )
+    }
 }

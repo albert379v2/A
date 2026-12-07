@@ -17,6 +17,7 @@ import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.StorageController
 import kotlin.coroutines.resume
 
 data class TabLiveState(
@@ -334,10 +335,19 @@ class GeckoEngineManager(
         liveTabs[tabId]?.session?.finder?.clear()
     }
 
-    fun clearTabData(tabId: String) {
+    fun clearTabData(tabId: String, onGeckoCleared: (() -> Unit)? = null) {
         val holder = liveTabs[tabId] ?: return
         runtime.storageController.clearDataForSessionContext(holder.contextId)
-        holder.session.reload()
+        runtime.storageController.clearData(StorageController.ClearFlags.ALL_CACHES).accept(
+            {
+                holder.session.reload()
+                onGeckoCleared?.invoke()
+            },
+            { _ ->
+                holder.session.reload()
+                onGeckoCleared?.invoke()
+            }
+        )
     }
 
     suspend fun captureThumbnail(tabId: String): Bitmap? {
@@ -372,7 +382,12 @@ class GeckoEngineManager(
         }
     }
 
-    fun closeTabSession(tabId: String, clearContextStorage: Boolean) {
+    fun closeTabSession(
+        tabId: String,
+        clearContextStorage: Boolean,
+        hasRemainingProfiles: Boolean = true,
+        onGeckoCleared: (() -> Unit)? = null
+    ) {
         val holder = liveTabs.remove(tabId) ?: return
         proxyBridge.unregisterSession(holder.session, holder.contextId, wipeRules = clearContextStorage)
         containerLayout?.removeView(holder.geckoView)
@@ -380,11 +395,33 @@ class GeckoEngineManager(
         holder.session.close()
         if (clearContextStorage) {
             runtime.storageController.clearDataForSessionContext(holder.contextId)
+            val flags = if (hasRemainingProfiles) {
+                StorageController.ClearFlags.ALL_CACHES
+            } else {
+                StorageController.ClearFlags.ALL
+            }
+            runtime.storageController.clearData(flags).accept(
+                { onGeckoCleared?.invoke() },
+                { _ -> onGeckoCleared?.invoke() }
+            )
         }
     }
 
-    fun clearContextStorageOnly(contextId: String) {
+    fun clearContextStorageOnly(
+        contextId: String,
+        hasRemainingProfiles: Boolean = true,
+        onGeckoCleared: (() -> Unit)? = null
+    ) {
         runtime.storageController.clearDataForSessionContext(contextId)
+        val flags = if (hasRemainingProfiles) {
+            StorageController.ClearFlags.ALL_CACHES
+        } else {
+            StorageController.ClearFlags.ALL
+        }
+        runtime.storageController.clearData(flags).accept(
+            { onGeckoCleared?.invoke() },
+            { _ -> onGeckoCleared?.invoke() }
+        )
     }
 
     fun releaseAllOnDestroy() {

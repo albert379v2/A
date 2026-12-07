@@ -231,7 +231,9 @@ private fun VaultBrowserRoot(
                 onClearTabData = {
                     activeTab?.let { tab ->
                         viewModel.clearActiveTabData(tab) {
-                            engineManager.clearTabData(tab.id)
+                            engineManager.clearTabData(tab.id) {
+                                viewModel.purgeContextAfterGeckoClear(tab.contextId, tab.label)
+                            }
                         }
                     }
                 },
@@ -334,8 +336,13 @@ private fun VaultBrowserRoot(
                         }
                     },
                     onDeleteArchived = { archived ->
-                        viewModel.deleteArchivedProfile(archived.id) { deleted ->
-                            engineManager.clearContextStorageOnly(deleted.contextId)
+                        viewModel.deleteArchivedProfile(archived.id) { deleted, hasRemaining ->
+                            engineManager.clearContextStorageOnly(
+                                contextId = deleted.contextId,
+                                hasRemainingProfiles = hasRemaining
+                            ) {
+                                viewModel.purgeContextAfterGeckoClear(deleted.contextId, deleted.label)
+                            }
                         }
                     },
                     onReturnToActiveTab = {
@@ -389,13 +396,23 @@ private fun VaultBrowserRoot(
                 tab = tab,
                 onDismiss = { viewModel.dismissCloseTabConfirmation() },
                 onCloseAndKeepData = {
-                    viewModel.confirmCloseTab(tab.id, wipeData = false) { closed ->
-                        engineManager.closeTabSession(closed.id, clearContextStorage = false)
+                    viewModel.confirmCloseTab(tab.id, wipeData = false) { closed, hasRemaining ->
+                        engineManager.closeTabSession(
+                            tabId = closed.id,
+                            clearContextStorage = false,
+                            hasRemainingProfiles = hasRemaining
+                        )
                     }
                 },
                 onCloseAndWipeData = {
-                    viewModel.confirmCloseTab(tab.id, wipeData = true) { closed ->
-                        engineManager.closeTabSession(closed.id, clearContextStorage = true)
+                    viewModel.confirmCloseTab(tab.id, wipeData = true) { closed, hasRemaining ->
+                        engineManager.closeTabSession(
+                            tabId = closed.id,
+                            clearContextStorage = true,
+                            hasRemainingProfiles = hasRemaining
+                        ) {
+                            viewModel.purgeContextAfterGeckoClear(closed.contextId, closed.label)
+                        }
                     }
                 }
             )

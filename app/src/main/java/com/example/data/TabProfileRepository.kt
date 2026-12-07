@@ -22,8 +22,10 @@ class TabProfileRepository(
             existingOpen.forEach { profile ->
                 storageManager.ensureProfileDirectory(profile.profileDirName, profile.contextId)
             }
+            purgeContextDiskArtifacts(targetContextId = null, wipeCaches = false)
             return existingOpen
         }
+        purgeContextDiskArtifacts(targetContextId = null, wipeCaches = false)
         val created = createNewTab()
         return if (created != null) listOf(created) else emptyList()
     }
@@ -50,6 +52,9 @@ class TabProfileRepository(
 
         val nextSlot = suggestNextSlotNumber()
         val tabId = "tab_$nextSlot"
+        val uniqueSuffix = java.lang.Long.toString(System.currentTimeMillis(), 36) +
+            kotlin.random.Random.nextInt(100, 999).toString(36)
+        val uniqueContextId = "ctx_${nextSlot}_$uniqueSuffix"
         val normalizedUrl = config.initialUrl.trim().let { raw ->
             when {
                 raw.isEmpty() -> DEFAULT_HOME_URL
@@ -65,7 +70,7 @@ class TabProfileRepository(
             label = config.label.trim().ifEmpty { "Contenedor $nextSlot" },
             currentUrl = normalizedUrl,
             pageTitle = if (config.isIncognito) "Incógnito · Nueva pestaña" else "Nueva pestaña",
-            contextId = tabId,
+            contextId = uniqueContextId,
             profileDirName = tabId,
             proxyType = config.proxyConfig.type.name,
             proxyHost = config.proxyConfig.host.trim(),
@@ -199,6 +204,21 @@ class TabProfileRepository(
 
     suspend fun clearTabTransientFiles(profileDirName: String, contextId: String) {
         storageManager.clearProfileTransientData(profileDirName, contextId)
+    }
+
+    suspend fun getAllContextIds(): Set<String> =
+        dao.getAllProfilesSync().map { it.contextId }.toSet()
+
+    suspend fun purgeContextDiskArtifacts(
+        targetContextId: String?,
+        wipeCaches: Boolean
+    ): Long {
+        val activeContexts = getAllContextIds()
+        return storageManager.purgeContextDiskArtifacts(
+            targetContextId = targetContextId,
+            activeContextIds = activeContexts,
+            wipeCaches = wipeCaches
+        )
     }
 
     fun getProfileDirectory(profileDirName: String): File =

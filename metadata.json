@@ -1,0 +1,6 @@
+{
+  "name": "VaultTab",
+  "description": "Isolated session web browser powered by Mozilla GeckoView with per-tab containers, independent proxies, and instant memory-retained tab switching.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

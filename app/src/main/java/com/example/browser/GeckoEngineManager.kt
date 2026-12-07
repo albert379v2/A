@@ -1,0 +1,426 @@
+package com.example.browser
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import com.example.data.ProxyConfig
+import com.example.data.TabProfileEntity
+import kotlinx.coroutines.suspendCancellableCoroutine
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.ContentBlocking
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoRuntimeSettings
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.GeckoView
+import kotlin.coroutines.resume
+
+data class TabLiveState(
+    val url: String = "",
+    val title: String = "",
+    val progress: Int = 0,
+    val isLoading: Boolean = false,
+    val canGoBack: Boolean = false,
+    val canGoForward: Boolean = false,
+    val isDesktopMode: Boolean = false
+)
+
+interface TabSessionListener {
+    fun onLocationChanged(tabId: String, url: String)
+    fun onTitleChanged(tabId: String, title: String)
+    fun onProgressChanged(tabId: String, progress: Int, isLoading: Boolean)
+    fun onNavigationCapabilitiesChanged(tabId: String, canGoBack: Boolean, canGoForward: Boolean)
+    fun onSessionCrashed(tabId: String)
+}
+
+/**
+ * Manages the singleton GeckoRuntime and up to 10 simultaneous in-memory
+ * GeckoView + GeckoSession instances inside a single FrameLayout container.
+ *
+ * Switching tabs toggles View.VISIBLE / View.GONE on the pre-attached GeckoView
+ * instances so active sessions, DOM state, and scroll positions are preserved
+ * instantaneously in RAM without ever reloading pages.
+ */
+class GeckoEngineManager(
+    context: Context,
+    private val listener: TabSessionListener
+) {
+    private val appContext = context.applicationContext
+    val proxyBridge: ProxyBridgeManager = getOrCreateProxyBridge()
+
+    private val runtime: GeckoRuntime
+        get() = getOrCreateRuntime(appContext, proxyBridge)
+
+    companion object {
+        @Volatile
+        private var sharedRuntime: GeckoRuntime? = null
+
+        @Volatile
+        private var sharedProxyBridge: ProxyBridgeManager? = null
+
+        private fun getOrCreateProxyBridge(): ProxyBridgeManager {
+            return sharedProxyBridge ?: synchronized(this) {
+                sharedProxyBridge ?: ProxyBridgeManager().also { sharedProxyBridge = it }
+            }
+        }
+
+        private fun getOrCreateRuntime(
+            appContext: Context,
+            proxyBridge: ProxyBridgeManager
+        ): GeckoRuntime {
+            return sharedRuntime ?: synchronized(this) {
+                sharedRuntime ?: run {
+                    val settings = GeckoRuntimeSettings.Builder()
+                        .javaScriptEnabled(true)
+                        .webManifest(true)
+                        .consoleOutput(false)
+                        .contentBlocking(
+                            ContentBlocking.Settings.Builder()
+                                .antiTracking(ContentBlocking.AntiTracking.DEFAULT)
+                                .cookieBehavior(
+                                    ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS
+                                )
+                                .build()
+                        )
+                        .build()
+                    GeckoRuntime.create(appContext, settings).also { rt ->
+                        sharedRuntime = rt
+                        proxyBridge.install(rt)
+                    }
+                }
+            }
+        }
+    }
+
+    private data class LiveTabHolder(
+        val tabId: String,
+        val contextId: String,
+        val session: GeckoSession,
+        val geckoView: GeckoView
+    )
+
+    private val liveTabs = LinkedHashMap<String, LiveTabHolder>()
+    private var containerLayout: FrameLayout? = null
+    private var currentVisibleTabId: String? = null
+    private var isGridVisible: Boolean = false
+
+    fun attachContainer(frameLayout: FrameLayout) {
+        if (containerLayout === frameLayout) return
+        containerLayout = frameLayout
+        liveTabs.values.forEach { holder ->
+            if (holder.geckoView.parent !== frameLayout) {
+                (holder.geckoView.parent as? ViewGroup)?.removeView(holder.geckoView)
+                frameLayout.addView(
+                    holder.geckoView,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+            }
+        }
+        applyVisibility()
+    }
+
+    fun ensureTabSession(profile: TabProfileEntity, activityContext: Context) {
+        if (liveTabs.containsKey(profile.id)) {
+            proxyBridge.updateProxyConfig(profile.contextId, profile.toProxyConfig())
+            return
+        }
+
+        val settingsBuilder = GeckoSessionSettings.Builder()
+            .usePrivateMode(profile.isIncognito)
+            .contextId(profile.contextId)
+            .useTrackingProtection(true)
+
+        val resolvedUa = profile.resolvedUserAgent()
+        if (resolvedUa.isNotBlank()) {
+            settingsBuilder.userAgentOverride(resolvedUa)
+        }
+
+        val session = GeckoSession(settingsBuilder.build())
+        attachDelegates(profile.id, session)
+
+        // Ensure runtime is initialized and WebExtension installed before opening session
+        val rt = runtime
+        proxyBridge.registerSession(session, profile)
+        session.open(rt)
+
+        val geckoView = GeckoView(activityContext).apply {
+            coverUntilFirstPaint(0xFF17171A.toInt())
+            visibility = View.GONE
+            setSession(session)
+        }
+
+        val holder = LiveTabHolder(
+            tabId = profile.id,
+            contextId = profile.contextId,
+            session = session,
+            geckoView = geckoView
+        )
+        liveTabs[profile.id] = holder
+
+        containerLayout?.let { container ->
+            container.addView(
+                geckoView,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+
+        // Load saved URL into this isolated session
+        session.loadUri(profile.currentUrl)
+        applyVisibility()
+    }
+
+    fun setVisibleTab(tabId: String?, showGrid: Boolean) {
+        currentVisibleTabId = tabId
+        isGridVisible = showGrid
+        if (tabId != null) {
+            liveTabs[tabId]?.let { proxyBridge.setActiveContextId(it.contextId) }
+        }
+        applyVisibility()
+    }
+
+    private fun applyVisibility() {
+        liveTabs.forEach { (id, holder) ->
+            val shouldShow = !isGridVisible && id == currentVisibleTabId
+            holder.geckoView.visibility = if (shouldShow) View.VISIBLE else View.GONE
+        }
+    }
+
+    fun loadUrl(tabId: String, rawInput: String) {
+        val holder = liveTabs[tabId] ?: return
+        val formatted = normalizeInputToUrl(rawInput)
+        holder.session.loadUri(formatted)
+    }
+
+    fun reload(tabId: String) {
+        liveTabs[tabId]?.session?.reload()
+    }
+
+    fun stop(tabId: String) {
+        liveTabs[tabId]?.session?.stop()
+    }
+
+    fun goBack(tabId: String) {
+        liveTabs[tabId]?.session?.goBack()
+    }
+
+    fun goForward(tabId: String) {
+        liveTabs[tabId]?.session?.goForward()
+    }
+
+    fun updateProxyConfig(contextId: String, proxyConfig: ProxyConfig) {
+        proxyBridge.updateProxyConfig(contextId, proxyConfig)
+    }
+
+    fun setDesktopMode(tabId: String, enabled: Boolean) {
+        val holder = liveTabs[tabId] ?: return
+        holder.session.settings.userAgentMode = if (enabled) {
+            GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+        } else {
+            GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+        }
+        holder.session.settings.viewportMode = if (enabled) {
+            GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+        } else {
+            GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+        }
+        holder.session.reload()
+    }
+
+    fun findInPage(
+        tabId: String,
+        query: String?,
+        backwards: Boolean = false,
+        onResult: (current: Int, total: Int) -> Unit
+    ) {
+        val holder = liveTabs[tabId] ?: return
+        val flags = if (backwards) GeckoSession.FINDER_FIND_BACKWARDS else 0
+        holder.session.finder.find(query, flags).accept(
+            { result ->
+                if (result != null) {
+                    onResult(result.current, result.total.coerceAtLeast(0))
+                } else {
+                    onResult(0, 0)
+                }
+            },
+            { _ -> onResult(0, 0) }
+        )
+    }
+
+    fun clearFindInPage(tabId: String) {
+        liveTabs[tabId]?.session?.finder?.clear()
+    }
+
+    fun clearTabData(tabId: String) {
+        val holder = liveTabs[tabId] ?: return
+        runtime.storageController.clearDataForSessionContext(holder.contextId)
+        holder.session.reload()
+    }
+
+    suspend fun captureThumbnail(tabId: String): Bitmap? {
+        val holder = liveTabs[tabId] ?: return null
+        if (holder.geckoView.visibility != View.VISIBLE ||
+            holder.geckoView.width <= 0 ||
+            holder.geckoView.height <= 0
+        ) {
+            return null
+        }
+        return suspendCancellableCoroutine { continuation ->
+            try {
+                holder.geckoView.capturePixels().accept(
+                    { bitmap ->
+                        if (continuation.isActive) {
+                            continuation.resume(bitmap)
+                        }
+                    },
+                    { _ ->
+                        if (continuation.isActive) {
+                            continuation.resume(null)
+                        }
+                    }
+                )
+            } catch (_: Throwable) {
+                if (continuation.isActive) {
+                    continuation.resume(null)
+                }
+            }
+        }
+    }
+
+    fun closeTabSession(tabId: String, clearContextStorage: Boolean) {
+        val holder = liveTabs.remove(tabId) ?: return
+        proxyBridge.unregisterSession(holder.session, holder.contextId, wipeRules = clearContextStorage)
+        containerLayout?.removeView(holder.geckoView)
+        holder.geckoView.releaseSession()
+        holder.session.close()
+        if (clearContextStorage) {
+            runtime.storageController.clearDataForSessionContext(holder.contextId)
+        }
+    }
+
+    fun clearContextStorageOnly(contextId: String) {
+        runtime.storageController.clearDataForSessionContext(contextId)
+    }
+
+    fun releaseAllOnDestroy() {
+        liveTabs.values.forEach { holder ->
+            containerLayout?.removeView(holder.geckoView)
+            holder.geckoView.releaseSession()
+            holder.session.close()
+        }
+        liveTabs.clear()
+        containerLayout = null
+    }
+
+    private fun normalizeInputToUrl(input: String): String {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return "https://duckduckgo.com"
+        if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("about:", ignoreCase = true)
+        ) {
+            return trimmed
+        }
+        val looksLikeDomain = !trimmed.contains(' ') &&
+            (trimmed.contains('.') || trimmed.startsWith("localhost", ignoreCase = true))
+        return if (looksLikeDomain) {
+            "https://$trimmed"
+        } else {
+            val encoded = java.net.URLEncoder.encode(trimmed, "UTF-8")
+            "https://duckduckgo.com/?q=$encoded"
+        }
+    }
+
+    private fun attachDelegates(tabId: String, session: GeckoSession) {
+        session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onLocationChange(
+                session: GeckoSession,
+                url: String?,
+                perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
+                hasUserGesture: Boolean
+            ) {
+                if (!url.isNullOrBlank() && url != "about:blank") {
+                    listener.onLocationChanged(tabId, url)
+                }
+            }
+
+            override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
+                canGoBackMap[tabId] = canGoBack
+                listener.onNavigationCapabilitiesChanged(
+                    tabId,
+                    canGoBack,
+                    canGoForwardMap[tabId] ?: false
+                )
+            }
+
+            override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
+                canGoForwardMap[tabId] = canGoForward
+                listener.onNavigationCapabilitiesChanged(
+                    tabId,
+                    canGoBackMap[tabId] ?: false,
+                    canGoForward
+                )
+            }
+
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest
+            ): GeckoResult<AllowOrDeny> {
+                return GeckoResult.allow()
+            }
+        }
+
+        session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onTitleChange(session: GeckoSession, title: String?) {
+                if (!title.isNullOrBlank()) {
+                    listener.onTitleChanged(tabId, title)
+                }
+            }
+
+            override fun onCrash(session: GeckoSession) {
+                listener.onSessionCrashed(tabId)
+            }
+        }
+
+        session.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onPageStart(session: GeckoSession, url: String) {
+                listener.onProgressChanged(tabId, 10, true)
+            }
+
+            override fun onProgressChange(session: GeckoSession, progress: Int) {
+                listener.onProgressChanged(tabId, progress, progress in 1..99)
+            }
+
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                listener.onProgressChanged(tabId, 100, false)
+            }
+        }
+
+        // Automatically supply proxy credentials on 407 Proxy Auth challenges if configured
+        session.promptDelegate = object : GeckoSession.PromptDelegate {
+            override fun onAuthPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.AuthPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val cfg = proxyBridge.getProxyConfigForSession(session)
+                val isProxyChallenge = (prompt.authOptions.flags and
+                    GeckoSession.PromptDelegate.AuthPrompt.AuthOptions.Flags.PROXY) != 0
+                if (isProxyChallenge && cfg != null && cfg.username.isNotBlank()) {
+                    return GeckoResult.fromValue(prompt.confirm(cfg.username, cfg.password))
+                }
+                return GeckoResult.fromValue(prompt.dismiss())
+            }
+        }
+    }
+
+    private val canGoBackMap = HashMap<String, Boolean>()
+    private val canGoForwardMap = HashMap<String, Boolean>()
+}

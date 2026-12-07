@@ -1,0 +1,51 @@
+package com.example.data
+
+import androidx.room.Entity
+import androidx.room.PrimaryKey
+
+@Entity(tableName = "tab_profiles")
+data class TabProfileEntity(
+    @PrimaryKey val id: String,
+    val slotNumber: Int,
+    val label: String,
+    val currentUrl: String,
+    val pageTitle: String,
+    val contextId: String,
+    val profileDirName: String,
+    val proxyType: String = ProxyType.DIRECT.name,
+    val proxyHost: String = "",
+    val proxyPort: Int = 0,
+    val proxyUsername: String = "",
+    val proxyPassword: String = "",
+    val isIncognito: Boolean = false,
+    val devicePreset: String = DevicePreset.NATIVE.name,
+    val customUserAgent: String = "",
+    val localeCode: String = ProfileLocale.ES_ES.code,
+    val antiFingerprint: Boolean = true,
+    val blockWebRtc: Boolean = true,
+    val fingerprintSeed: Int = 424242,
+    val isOpen: Boolean = true,
+    val sortOrder: Int = 0,
+    val lastAccessedAt: Long = System.currentTimeMillis()
+) {
+    fun toProxyConfig(): ProxyConfig = ProxyConfig(
+        type = ProxyType.fromString(proxyType),
+        host = proxyHost,
+        port = proxyPort,
+        username = proxyUsername,
+        password = proxyPassword
+    )
+
+    fun toDevicePreset(): DevicePreset = DevicePreset.fromString(devicePreset)
+
+    fun toProfileLocale(): ProfileLocale = ProfileLocale.fromCode(localeCode)
+
+    fun resolvedUserAgent(): String {
+        val preset = toDevicePreset()
+        return when (preset) {
+            DevicePreset.NATIVE -> ""
+            DevicePreset.CUSTOM -> customUserAgent.trim()
+            else -> preset.userAgent
+        }
+    }
+}

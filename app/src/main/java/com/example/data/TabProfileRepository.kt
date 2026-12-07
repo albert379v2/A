@@ -122,6 +122,32 @@ class TabProfileRepository(
         return updated
     }
 
+    suspend fun updateFullTabConfiguration(
+        tabId: String,
+        config: NewTabProfileConfig
+    ): TabProfileEntity? {
+        val current = dao.getProfileById(tabId) ?: return null
+        val sanitizedLabel = config.label.trim().ifEmpty { current.label }
+        val updated = current.copy(
+            label = sanitizedLabel,
+            proxyType = config.proxyConfig.type.name,
+            proxyHost = config.proxyConfig.host.trim(),
+            proxyPort = config.proxyConfig.port.coerceIn(0, 65535),
+            proxyUsername = config.proxyConfig.username.trim(),
+            proxyPassword = config.proxyConfig.password,
+            isIncognito = config.isIncognito,
+            devicePreset = config.devicePreset.name,
+            customUserAgent = config.customUserAgent.trim(),
+            localeCode = config.locale.code,
+            antiFingerprint = config.antiFingerprint,
+            blockWebRtc = config.blockWebRtc,
+            fingerprintSeed = config.fingerprintSeed,
+            lastAccessedAt = System.currentTimeMillis()
+        )
+        dao.upsert(updated)
+        return updated
+    }
+
     suspend fun closeTab(tabId: String, wipeData: Boolean): TabProfileEntity? {
         val profile = dao.getProfileById(tabId) ?: return null
         if (wipeData) {

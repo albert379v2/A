@@ -296,7 +296,7 @@ fun NewTabSetupDialog(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "${devicePreset.hardwareConcurrency} núcleos · ${devicePreset.deviceMemoryGb} GB RAM · ${devicePreset.webglRenderer}",
+                                    text = "${devicePreset.hardwareConcurrency} núcleos · ${devicePreset.screenWidth}×${devicePreset.screenHeight} · ${devicePreset.webglRenderer}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = CyberTeal,
                                     maxLines = 1,

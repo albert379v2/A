@@ -238,6 +238,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun saveFullTabConfiguration(
+        tabId: String,
+        config: NewTabProfileConfig,
+        onSaved: (TabProfileEntity) -> Unit
+    ) {
+        viewModelScope.launch {
+            val updated = repository.updateFullTabConfiguration(tabId, config)
+            editingTabFlow.value = null
+            if (updated != null) {
+                statusMessageFlow.value = "Perfil \"${updated.label}\" actualizado"
+                onSaved(updated)
+            }
+        }
+    }
+
     fun openRenameDialog(tab: TabProfileEntity) {
         renamingTabFlow.value = tab
     }

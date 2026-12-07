@@ -112,10 +112,10 @@ class ExampleRobolectricTest {
     fun persistsDeviceSpoofIncognitoLocaleAndProxyOnNewTabConfig() = runTest {
         val created = repository.createNewTabWithConfig(
             com.example.data.NewTabProfileConfig(
-                label = "iPhone VIP",
+                label = "Pixel VIP",
                 initialUrl = "browserleaks.com",
                 isIncognito = true,
-                devicePreset = com.example.data.DevicePreset.IPHONE_15_PRO,
+                devicePreset = com.example.data.DevicePreset.PIXEL_9_PRO,
                 locale = com.example.data.ProfileLocale.EN_US,
                 antiFingerprint = true,
                 blockWebRtc = true,
@@ -129,12 +129,46 @@ class ExampleRobolectricTest {
 
         assertTrue(created.isIncognito)
         assertEquals("https://browserleaks.com", created.currentUrl)
-        assertEquals(com.example.data.DevicePreset.IPHONE_15_PRO, created.toDevicePreset())
-        assertTrue(created.resolvedUserAgent().contains("iPhone"))
+        assertEquals(com.example.data.DevicePreset.PIXEL_9_PRO, created.toDevicePreset())
+        assertTrue(created.resolvedUserAgent().contains("Firefox/143.0"))
+        assertTrue(created.resolvedUserAgent().contains("Gecko/143.0"))
         assertEquals("en-US", created.localeCode)
         assertTrue(created.antiFingerprint)
         assertTrue(created.blockWebRtc)
         assertEquals(ProxyType.HTTP, created.toProxyConfig().type)
         assertEquals("10.0.0.5", created.proxyHost)
+    }
+
+    @Test
+    fun persistsFullProfileEditsAfterTabCreation() = runTest {
+        val created = repository.createNewTab()!!
+
+        val updated = repository.updateFullTabConfiguration(
+            tabId = created.id,
+            config = com.example.data.NewTabProfileConfig(
+                label = "Perfil Editado",
+                isIncognito = true,
+                devicePreset = com.example.data.DevicePreset.GALAXY_S24_ULTRA,
+                locale = com.example.data.ProfileLocale.EN_US,
+                antiFingerprint = false,
+                blockWebRtc = false,
+                proxyConfig = ProxyConfig(
+                    type = ProxyType.SOCKS5,
+                    host = "127.0.0.1",
+                    port = 9050
+                ),
+                fingerprintSeed = 777111
+            )
+        )!!
+
+        assertEquals("Perfil Editado", updated.label)
+        assertTrue(updated.isIncognito)
+        assertEquals(com.example.data.DevicePreset.GALAXY_S24_ULTRA, updated.toDevicePreset())
+        assertEquals("en-US", updated.localeCode)
+        assertFalse(updated.antiFingerprint)
+        assertFalse(updated.blockWebRtc)
+        assertEquals(ProxyType.SOCKS5, updated.toProxyConfig().type)
+        assertEquals(9050, updated.proxyPort)
+        assertEquals(777111, updated.fingerprintSeed)
     }
 }

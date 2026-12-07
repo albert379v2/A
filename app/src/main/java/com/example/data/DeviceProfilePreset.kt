@@ -16,7 +16,7 @@ enum class DevicePreset(
     val pixelRatio: Float
 ) {
     NATIVE(
-        displayName = "Nativo (Dispositivo real)",
+        displayName = "Nativo (Firefox GeckoView real)",
         shortBadge = "Nativo",
         userAgent = "",
         platform = "",
@@ -29,12 +29,12 @@ enum class DevicePreset(
         pixelRatio = 0f
     ),
     PIXEL_8_PRO(
-        displayName = "Google Pixel 8 Pro (Android 14)",
+        displayName = "Pixel 8 Pro · Firefox 143 (Android 14)",
         shortBadge = "Pixel 8 Pro",
-        userAgent = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36",
-        platform = "Linux armv81",
+        userAgent = "Mozilla/5.0 (Android 14; Mobile; rv:143.0) Gecko/143.0 Firefox/143.0",
+        platform = "",
         hardwareConcurrency = 8,
-        deviceMemoryGb = 12,
+        deviceMemoryGb = 0,
         webglVendor = "ARM",
         webglRenderer = "Mali-G715 Immortalis MC10",
         screenWidth = 412,
@@ -42,12 +42,12 @@ enum class DevicePreset(
         pixelRatio = 3.0f
     ),
     GALAXY_S24_ULTRA(
-        displayName = "Samsung Galaxy S24 Ultra (Android 14)",
+        displayName = "Galaxy S24 Ultra · Firefox 143 (Android 14)",
         shortBadge = "Galaxy S24U",
-        userAgent = "Mozilla/5.0 (Linux; Android 14; SM-S928B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36",
-        platform = "Linux armv81",
+        userAgent = "Mozilla/5.0 (Android 14; Mobile; rv:143.0) Gecko/143.0 Firefox/143.0",
+        platform = "",
         hardwareConcurrency = 8,
-        deviceMemoryGb = 12,
+        deviceMemoryGb = 0,
         webglVendor = "Qualcomm",
         webglRenderer = "Adreno (TM) 750",
         screenWidth = 384,
@@ -55,12 +55,12 @@ enum class DevicePreset(
         pixelRatio = 3.0f
     ),
     XIAOMI_14(
-        displayName = "Xiaomi 14 (Android 14)",
+        displayName = "Xiaomi 14 · Firefox 143 (Android 14)",
         shortBadge = "Xiaomi 14",
-        userAgent = "Mozilla/5.0 (Linux; Android 14; 23127PN0CG) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36",
-        platform = "Linux armv81",
+        userAgent = "Mozilla/5.0 (Android 14; Mobile; rv:143.0) Gecko/143.0 Firefox/143.0",
+        platform = "",
         hardwareConcurrency = 8,
-        deviceMemoryGb = 12,
+        deviceMemoryGb = 0,
         webglVendor = "Qualcomm",
         webglRenderer = "Adreno (TM) 750",
         screenWidth = 400,
@@ -68,38 +68,51 @@ enum class DevicePreset(
         pixelRatio = 3.0f
     ),
     ONEPLUS_12(
-        displayName = "OnePlus 12 (Android 14)",
+        displayName = "OnePlus 12 · Firefox 143 (Android 15)",
         shortBadge = "OnePlus 12",
-        userAgent = "Mozilla/5.0 (Linux; Android 14; CPH2581) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36",
-        platform = "Linux armv81",
+        userAgent = "Mozilla/5.0 (Android 15; Mobile; rv:143.0) Gecko/143.0 Firefox/143.0",
+        platform = "",
         hardwareConcurrency = 8,
-        deviceMemoryGb = 16,
+        deviceMemoryGb = 0,
         webglVendor = "Qualcomm",
         webglRenderer = "Adreno (TM) 750",
         screenWidth = 412,
         screenHeight = 919,
         pixelRatio = 3.5f
     ),
-    IPHONE_15_PRO(
-        displayName = "Apple iPhone 15 Pro (iOS 17.6)",
-        shortBadge = "iPhone 15 Pro",
-        userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1",
-        platform = "iPhone",
-        hardwareConcurrency = 6,
-        deviceMemoryGb = 6,
-        webglVendor = "Apple Inc.",
-        webglRenderer = "Apple GPU",
-        screenWidth = 393,
-        screenHeight = 852,
+    PIXEL_9_PRO(
+        displayName = "Pixel 9 Pro · Firefox 143 (Android 15)",
+        shortBadge = "Pixel 9 Pro",
+        userAgent = "Mozilla/5.0 (Android 15; Mobile; rv:143.0) Gecko/143.0 Firefox/143.0",
+        platform = "",
+        hardwareConcurrency = 8,
+        deviceMemoryGb = 0,
+        webglVendor = "ARM",
+        webglRenderer = "Mali-G715",
+        screenWidth = 412,
+        screenHeight = 924,
         pixelRatio = 3.0f
+    ),
+    REDMI_NOTE_13(
+        displayName = "Redmi Note 13 · Firefox 143 (Android 13)",
+        shortBadge = "Redmi Note 13",
+        userAgent = "Mozilla/5.0 (Android 13; Mobile; rv:143.0) Gecko/143.0 Firefox/143.0",
+        platform = "",
+        hardwareConcurrency = 6,
+        deviceMemoryGb = 0,
+        webglVendor = "Qualcomm",
+        webglRenderer = "Adreno (TM) 610",
+        screenWidth = 393,
+        screenHeight = 873,
+        pixelRatio = 2.75f
     ),
     CUSTOM(
         displayName = "User-Agent personalizado",
         shortBadge = "Custom UA",
         userAgent = "",
-        platform = "Linux armv81",
+        platform = "",
         hardwareConcurrency = 8,
-        deviceMemoryGb = 8,
+        deviceMemoryGb = 0,
         webglVendor = "Qualcomm",
         webglRenderer = "Adreno (TM) 730",
         screenWidth = 412,
@@ -108,11 +121,22 @@ enum class DevicePreset(
     );
 
     companion object {
-        fun fromString(value: String): DevicePreset =
-            entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: NATIVE
+        fun fromString(value: String): DevicePreset {
+            if (value.equals("IPHONE_15_PRO", ignoreCase = true)) {
+                return PIXEL_9_PRO
+            }
+            return entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: NATIVE
+        }
 
         fun randomPhonePreset(): DevicePreset {
-            val pool = listOf(PIXEL_8_PRO, GALAXY_S24_ULTRA, XIAOMI_14, ONEPLUS_12, IPHONE_15_PRO)
+            val pool = listOf(
+                PIXEL_8_PRO,
+                GALAXY_S24_ULTRA,
+                XIAOMI_14,
+                ONEPLUS_12,
+                PIXEL_9_PRO,
+                REDMI_NOTE_13
+            )
             return pool[Random.nextInt(pool.size)]
         }
     }

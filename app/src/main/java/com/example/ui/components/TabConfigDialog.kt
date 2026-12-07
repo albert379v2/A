@@ -10,64 +10,92 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Casino
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.DevicePreset
+import com.example.data.NewTabProfileConfig
+import com.example.data.ProfileLocale
 import com.example.data.ProxyConfig
 import com.example.data.ProxyType
 import com.example.data.TabProfileEntity
 import com.example.ui.theme.AmberProxy
+import com.example.ui.theme.ChromeBlue
 import com.example.ui.theme.CoralAlert
 import com.example.ui.theme.CyberTeal
 import com.example.ui.theme.ElevatedContainer
 import com.example.ui.theme.HairlineBorder
+import com.example.ui.theme.HighestContainer
 import com.example.ui.theme.MidnightSurface
 import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.OnChromeBlue
 import com.example.ui.theme.OnCyberTeal
 import com.example.ui.theme.SlateTextMuted
 import com.example.ui.theme.SlateTextPrimary
 import com.example.ui.theme.SlateTextSecondary
+import kotlin.random.Random
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TabConfigDialog(
     tab: TabProfileEntity,
     onDismiss: () -> Unit,
-    onSave: (label: String, proxyConfig: ProxyConfig) -> Unit
+    onSave: (NewTabProfileConfig) -> Unit
 ) {
     val initialProxy = tab.toProxyConfig()
     var label by remember(tab.id) { mutableStateOf(tab.label) }
+    var isIncognito by remember(tab.id) { mutableStateOf(tab.isIncognito) }
+    var devicePreset by remember(tab.id) { mutableStateOf(tab.toDevicePreset()) }
+    var customUa by remember(tab.id) { mutableStateOf(tab.customUserAgent) }
+    var locale by remember(tab.id) { mutableStateOf(tab.toProfileLocale()) }
+    var antiFingerprint by remember(tab.id) { mutableStateOf(tab.antiFingerprint) }
+    var blockWebRtc by remember(tab.id) { mutableStateOf(tab.blockWebRtc) }
+    var fingerprintSeed by remember(tab.id) { mutableIntStateOf(tab.fingerprintSeed) }
+
     var proxyType by remember(tab.id) { mutableStateOf(initialProxy.type) }
     var host by remember(tab.id) { mutableStateOf(initialProxy.host) }
     var portText by remember(tab.id) {
@@ -84,31 +112,64 @@ fun TabConfigDialog(
         titleContentColor = SlateTextPrimary,
         textContentColor = SlateTextSecondary,
         title = {
-            Column {
-                Text(
-                    text = stringResource(R.string.edit_tab_title),
-                    style = MaterialTheme.typography.titleMedium
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = ObsidianBg,
-                    border = BorderStroke(1.dp, HairlineBorder)
-                ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Carpeta: filesDir/profiles/${tab.profileDirName}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = CyberTeal,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        text = stringResource(R.string.edit_tab_title),
+                        style = MaterialTheme.typography.titleMedium
                     )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = ObsidianBg,
+                        border = BorderStroke(1.dp, HairlineBorder)
+                    ) {
+                        Text(
+                            text = "Carpeta: profiles/${tab.profileDirName}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CyberTeal,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
                 }
+
+                AssistChip(
+                    onClick = {
+                        val picked = DevicePreset.randomPhonePreset()
+                        devicePreset = picked
+                        fingerprintSeed = Random.nextInt(10000, 999999)
+                        antiFingerprint = true
+                        blockWebRtc = true
+                        validationError = null
+                    },
+                    label = { Text("Aleatorio", style = MaterialTheme.typography.labelSmall) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Casino,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = ChromeBlue
+                        )
+                    },
+                    colors = AssistChipDefaults.assistChipColors(
+                        containerColor = HighestContainer,
+                        labelColor = SlateTextPrimary
+                    ),
+                    modifier = Modifier.testTag("edit_randomize_profile_button")
+                )
             }
         },
         text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .heightIn(max = 480.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedTextField(
                     value = label,
@@ -120,14 +181,176 @@ fun TabConfigDialog(
                         .testTag("config_tab_label_input")
                 )
 
-                Spacer(modifier = Modifier.height(14.dp))
+                HorizontalDivider(color = HairlineBorder.copy(alpha = 0.7f))
 
+                // Incognito & Antidetect Toggles
+                EditProfileToggleRow(
+                    title = "Modo incógnito",
+                    subtitle = "No guarda cookies ni historial en disco al cerrar",
+                    checked = isIncognito,
+                    onCheckedChange = { isIncognito = it },
+                    testTag = "edit_toggle_incognito"
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        EditProfileToggleRow(
+                            title = "Suplantación de huella (Antidetect)",
+                            subtitle = "Hardware, WebGL, pantalla y Canvas (#$fingerprintSeed)",
+                            checked = antiFingerprint,
+                            onCheckedChange = { antiFingerprint = it },
+                            testTag = "edit_toggle_antifingerprint"
+                        )
+                    }
+                    IconButton(
+                        onClick = { fingerprintSeed = Random.nextInt(10000, 999999) },
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("edit_regenerate_seed_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Regenerar semilla",
+                            tint = ChromeBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                EditProfileToggleRow(
+                    title = "Bloquear fugas WebRTC",
+                    subtitle = "Evita exponer la IP real local o del ISP",
+                    checked = blockWebRtc,
+                    onCheckedChange = { blockWebRtc = it },
+                    testTag = "edit_toggle_webrtc"
+                )
+
+                HorizontalDivider(color = HairlineBorder.copy(alpha = 0.7f))
+
+                // Emulated Phone / User-Agent
+                Text(
+                    text = "Teléfono emulado / User-Agent",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SlateTextPrimary
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    DevicePreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = devicePreset == preset,
+                            onClick = {
+                                devicePreset = preset
+                                validationError = null
+                            },
+                            label = {
+                                Text(
+                                    text = preset.shortBadge,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = HighestContainer,
+                                labelColor = SlateTextSecondary,
+                                selectedContainerColor = ChromeBlue.copy(alpha = 0.2f),
+                                selectedLabelColor = ChromeBlue
+                            ),
+                            modifier = Modifier.testTag("edit_device_preset_${preset.name.lowercase()}")
+                        )
+                    }
+                }
+
+                if (devicePreset == DevicePreset.CUSTOM) {
+                    OutlinedTextField(
+                        value = customUa,
+                        onValueChange = {
+                            customUa = it
+                            validationError = null
+                        },
+                        label = { Text("User-Agent personalizado") },
+                        minLines = 2,
+                        maxLines = 3,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("edit_custom_ua_input")
+                    )
+                } else if (devicePreset != DevicePreset.NATIVE) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = ObsidianBg,
+                        border = BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.7f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PhoneAndroid,
+                                    contentDescription = null,
+                                    tint = CyberTeal,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "${devicePreset.hardwareConcurrency} núcleos · ${devicePreset.screenWidth}×${devicePreset.screenHeight} · ${devicePreset.webglRenderer}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CyberTeal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = devicePreset.userAgent,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SlateTextMuted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                // Locale / Accept-Language
+                Text(
+                    text = "Idioma y cabecera Accept-Language",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SlateTextPrimary
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ProfileLocale.entries.forEach { loc ->
+                        FilterChip(
+                            selected = locale == loc,
+                            onClick = { locale = loc },
+                            label = {
+                                Text(text = loc.code, style = MaterialTheme.typography.labelSmall)
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = HighestContainer,
+                                labelColor = SlateTextSecondary,
+                                selectedContainerColor = ChromeBlue.copy(alpha = 0.2f),
+                                selectedLabelColor = ChromeBlue
+                            )
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = HairlineBorder.copy(alpha = 0.7f))
+
+                // Per-Tab Proxy
                 Text(
                     text = stringResource(R.string.proxy_section_title),
                     style = MaterialTheme.typography.labelMedium,
                     color = SlateTextPrimary
                 )
-                Spacer(modifier = Modifier.height(6.dp))
 
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -160,9 +383,10 @@ fun TabConfigDialog(
                 }
 
                 AnimatedVisibility(visible = proxyType != ProxyType.DIRECT) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Spacer(modifier = Modifier.height(10.dp))
-
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Row(modifier = Modifier.fillMaxWidth()) {
                             OutlinedTextField(
                                 value = host,
@@ -194,8 +418,6 @@ fun TabConfigDialog(
                             )
                         }
 
-                        Spacer(modifier = Modifier.height(8.dp))
-
                         OutlinedTextField(
                             value = username,
                             onValueChange = { username = it },
@@ -205,8 +427,6 @@ fun TabConfigDialog(
                                 .fillMaxWidth()
                                 .testTag("proxy_username_input")
                         )
-
-                        Spacer(modifier = Modifier.height(8.dp))
 
                         OutlinedTextField(
                             value = password,
@@ -239,7 +459,6 @@ fun TabConfigDialog(
                 }
 
                 validationError?.let { err ->
-                    Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = err,
                         style = MaterialTheme.typography.bodySmall,
@@ -251,11 +470,12 @@ fun TabConfigDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (proxyType == ProxyType.DIRECT) {
-                        onSave(
-                            label,
-                            ProxyConfig(type = ProxyType.DIRECT)
-                        )
+                    if (devicePreset == DevicePreset.CUSTOM && customUa.isBlank()) {
+                        validationError = "Ingresa un User-Agent personalizado o elige un modelo."
+                        return@Button
+                    }
+                    val finalProxy = if (proxyType == ProxyType.DIRECT) {
+                        ProxyConfig(type = ProxyType.DIRECT)
                     } else {
                         val trimmedHost = host.trim()
                         val parsedPort = portText.toIntOrNull() ?: 0
@@ -267,17 +487,28 @@ fun TabConfigDialog(
                             validationError = "Ingresa un puerto válido entre 1 y 65535."
                             return@Button
                         }
-                        onSave(
-                            label,
-                            ProxyConfig(
-                                type = proxyType,
-                                host = trimmedHost,
-                                port = parsedPort,
-                                username = username.trim(),
-                                password = password
-                            )
+                        ProxyConfig(
+                            type = proxyType,
+                            host = trimmedHost,
+                            port = parsedPort,
+                            username = username.trim(),
+                            password = password
                         )
                     }
+                    onSave(
+                        NewTabProfileConfig(
+                            label = label,
+                            initialUrl = tab.currentUrl,
+                            isIncognito = isIncognito,
+                            devicePreset = devicePreset,
+                            customUserAgent = customUa,
+                            locale = locale,
+                            antiFingerprint = antiFingerprint,
+                            blockWebRtc = blockWebRtc,
+                            proxyConfig = finalProxy,
+                            fingerprintSeed = fingerprintSeed
+                        )
+                    )
                 },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = CyberTeal,
@@ -294,4 +525,43 @@ fun TabConfigDialog(
             }
         }
     )
+}
+
+@Composable
+private fun EditProfileToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = SlateTextPrimary
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = SlateTextSecondary
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = OnChromeBlue,
+                checkedTrackColor = ChromeBlue,
+                uncheckedThumbColor = SlateTextSecondary,
+                uncheckedTrackColor = HighestContainer
+            ),
+            modifier = Modifier.testTag(testTag)
+        )
+    }
 }

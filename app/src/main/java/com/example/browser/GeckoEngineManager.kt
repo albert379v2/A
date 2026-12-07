@@ -244,6 +244,57 @@ class GeckoEngineManager(
         proxyBridge.updateProxyConfig(contextId, proxyConfig)
     }
 
+    fun applyUpdatedProfile(updated: TabProfileEntity, reloadPage: Boolean = true) {
+        val holder = liveTabs[updated.id]
+        if (holder == null) {
+            proxyBridge.updateProfileSpec(updated)
+            return
+        }
+
+        val incognitoChanged = holder.session.settings.usePrivateMode != updated.isIncognito
+        if (incognitoChanged) {
+            val targetUrl = updated.currentUrl.ifBlank { "https://duckduckgo.com" }
+            val wasDesktop = holder.session.settings.userAgentMode ==
+                GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+
+            proxyBridge.unregisterSession(holder.session, holder.contextId, wipeRules = false)
+            holder.geckoView.releaseSession()
+            holder.session.close()
+
+            val settingsBuilder = GeckoSessionSettings.Builder()
+                .usePrivateMode(updated.isIncognito)
+                .contextId(updated.contextId)
+                .useTrackingProtection(true)
+            val resolvedUa = updated.resolvedUserAgent()
+            if (resolvedUa.isNotBlank()) {
+                settingsBuilder.userAgentOverride(resolvedUa)
+            }
+            if (wasDesktop) {
+                settingsBuilder.userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_DESKTOP)
+                settingsBuilder.viewportMode(GeckoSessionSettings.VIEWPORT_MODE_DESKTOP)
+            }
+
+            val newSession = GeckoSession(settingsBuilder.build())
+            attachDelegates(updated.id, newSession)
+            val rt = runtime
+            proxyBridge.registerSession(newSession, updated)
+            newSession.open(rt)
+            holder.geckoView.setSession(newSession)
+
+            liveTabs[updated.id] = holder.copy(session = newSession)
+            applyVisibility()
+            newSession.loadUri(targetUrl)
+            return
+        }
+
+        proxyBridge.updateProfileSpec(updated)
+        val resolvedUa = updated.resolvedUserAgent()
+        holder.session.settings.userAgentOverride = resolvedUa.ifBlank { null }
+        if (reloadPage) {
+            holder.session.reload()
+        }
+    }
+
     fun setDesktopMode(tabId: String, enabled: Boolean) {
         val holder = liveTabs[tabId] ?: return
         holder.session.settings.userAgentMode = if (enabled) {

@@ -12,7 +12,7 @@
     <string name="cd_new_tab">Nueva pestaña aislada</string>
     <string name="cd_tab_thumbnail">Miniatura de pestaña</string>
     <string name="menu_new_isolated_tab">Nueva pestaña aislada</string>
-    <string name="menu_config_proxy">Configurar Proxy de pestaña</string>
+    <string name="menu_config_proxy">Editar perfil y Proxy</string>
     <string name="menu_rename_tab">Renombrar pestaña</string>
     <string name="menu_clear_tab_data">Limpiar datos de esta pestaña</string>
     <string name="menu_desktop_site">Sitio para computadoras</string>
@@ -26,7 +26,7 @@
     <string name="tab_manager_title">Pestañas aisladas</string>
     <string name="tab_limit_reached">Límite máximo alcanzado (10/10)</string>
     <string name="direct_connection">Directo</string>
-    <string name="edit_tab_title">Configurar Proxy de pestaña</string>
+    <string name="edit_tab_title">Editar perfil y Proxy</string>
     <string name="tab_label_field">Nombre o etiqueta del perfil</string>
     <string name="proxy_section_title">Proxy individual de pestaña</string>
     <string name="proxy_type_direct">Directo (Sin proxy)</string>

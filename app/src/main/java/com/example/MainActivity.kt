@@ -345,14 +345,14 @@ private fun VaultBrowserRoot(
             }
         }
 
-        // Per-Tab Label & Proxy Config Dialog
+        // Per-Tab Full Profile & Proxy Config Dialog (editable even after creation)
         uiState.editingTab?.let { tab ->
             TabConfigDialog(
                 tab = tab,
                 onDismiss = { viewModel.dismissTabConfig() },
-                onSave = { newLabel, newProxy ->
-                    viewModel.saveTabConfiguration(tab.id, newLabel, newProxy) { updated ->
-                        engineManager.updateProxyConfig(updated.contextId, updated.toProxyConfig())
+                onSave = { updatedConfig ->
+                    viewModel.saveFullTabConfiguration(tab.id, updatedConfig) { updated ->
+                        engineManager.applyUpdatedProfile(updated, reloadPage = true)
                     }
                 }
             )

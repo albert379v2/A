@@ -160,6 +160,12 @@ class ProxyBridgeManager {
         pushStateToExtension()
     }
 
+    fun updateProfileSpec(profile: TabProfileEntity) {
+        proxyConfigs[profile.contextId] = profile.toProxyConfig()
+        spoofSpecs[profile.contextId] = TabSpoofSpec.fromProfile(profile)
+        pushStateToExtension()
+    }
+
     fun setActiveContextId(contextId: String) {
         activeContextId = contextId
         pushStateToExtension()

@@ -30,7 +30,7 @@
           if (cfg.hardwareConcurrency > 0) {
             defineProp(Navigator.prototype, "hardwareConcurrency", cfg.hardwareConcurrency);
           }
-          if (cfg.deviceMemoryGb > 0) {
+          if (cfg.deviceMemoryGb > 0 && "deviceMemory" in Navigator.prototype) {
             defineProp(Navigator.prototype, "deviceMemory", cfg.deviceMemoryGb);
           }
           if (cfg.screenWidth > 0 && cfg.screenHeight > 0) {

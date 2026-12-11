@@ -11,6 +11,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
+import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
@@ -36,6 +37,7 @@ interface TabSessionListener {
     fun onProgressChanged(tabId: String, progress: Int, isLoading: Boolean)
     fun onNavigationCapabilitiesChanged(tabId: String, canGoBack: Boolean, canGoForward: Boolean)
     fun onSessionCrashed(tabId: String)
+    fun onWebPrompt(request: WebPromptRequest)
 }
 
 /**
@@ -90,9 +92,53 @@ class GeckoEngineManager(
                         .build()
                     GeckoRuntime.create(appContext, settings).also { rt ->
                         sharedRuntime = rt
+                        disableGeckoCanvasRandomization()
                         proxyBridge.install(rt)
                     }
                 }
+            }
+        }
+
+        private fun disableGeckoCanvasRandomization() {
+            // Keep Incognito's zero-disk-persistence behavior while disabling Gecko's built-in
+            // random Canvas pixel scrambler (privacy.fingerprintingProtection.pbmode) so sites
+            // like Whoer do not flag "Canvas changed every draw" on incognito tabs.
+            try {
+                GeckoPreferenceController.setGeckoPrefs(
+                    listOf(
+                        GeckoPreferenceController.SetGeckoPreference.setBoolPref(
+                            "privacy.fingerprintingProtection.pbmode",
+                            false,
+                            GeckoPreferenceController.PREF_BRANCH_USER
+                        ),
+                        GeckoPreferenceController.SetGeckoPreference.setBoolPref(
+                            "privacy.resistFingerprinting.pbmode",
+                            false,
+                            GeckoPreferenceController.PREF_BRANCH_USER
+                        ),
+                        GeckoPreferenceController.SetGeckoPreference.setBoolPref(
+                            "privacy.fingerprintingProtection",
+                            false,
+                            GeckoPreferenceController.PREF_BRANCH_USER
+                        ),
+                        GeckoPreferenceController.SetGeckoPreference.setBoolPref(
+                            "privacy.baselineFingerprintingProtection",
+                            false,
+                            GeckoPreferenceController.PREF_BRANCH_USER
+                        ),
+                        GeckoPreferenceController.SetGeckoPreference.setStringPref(
+                            "privacy.fingerprintingProtection.overrides",
+                            "-CanvasRandomization,-CanvasImageExtractionPrompt,-CanvasExtractionBeforeUserInputIsBlocked,-CanvasExtractionFromThirdPartiesIsBlocked",
+                            GeckoPreferenceController.PREF_BRANCH_USER
+                        ),
+                        GeckoPreferenceController.SetGeckoPreference.setStringPref(
+                            "privacy.baselineFingerprintingProtection.overrides",
+                            "-CanvasRandomization,-CanvasImageExtractionPrompt,-CanvasExtractionBeforeUserInputIsBlocked,-CanvasExtractionFromThirdPartiesIsBlocked",
+                            GeckoPreferenceController.PREF_BRANCH_USER
+                        )
+                    )
+                )
+            } catch (_: Throwable) {
             }
         }
     }
@@ -522,8 +568,72 @@ class GeckoEngineManager(
             }
         }
 
-        // Automatically supply proxy credentials on 407 Proxy Auth challenges if configured
+        // Handle web prompts (<select> dropdowns, alerts, confirms, inputs, dates, files)
+        // and proxy 407 authentication challenges.
         session.promptDelegate = object : GeckoSession.PromptDelegate {
+            override fun onChoicePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ChoicePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                listener.onWebPrompt(WebPromptRequest.Choice(prompt, result))
+                return result
+            }
+
+            override fun onAlertPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.AlertPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                listener.onWebPrompt(WebPromptRequest.Alert(prompt, result))
+                return result
+            }
+
+            override fun onButtonPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ButtonPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                listener.onWebPrompt(WebPromptRequest.Confirm(prompt, result))
+                return result
+            }
+
+            override fun onTextPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.TextPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                listener.onWebPrompt(WebPromptRequest.TextInput(prompt, result))
+                return result
+            }
+
+            override fun onDateTimePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.DateTimePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                listener.onWebPrompt(WebPromptRequest.DateTime(prompt, result))
+                return result
+            }
+
+            override fun onColorPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ColorPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                listener.onWebPrompt(WebPromptRequest.Color(prompt, result))
+                return result
+            }
+
+            override fun onFilePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.FilePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                listener.onWebPrompt(WebPromptRequest.FilePicker(prompt, result))
+                return result
+            }
+
             override fun onAuthPrompt(
                 session: GeckoSession,
                 prompt: GeckoSession.PromptDelegate.AuthPrompt

@@ -22,6 +22,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -32,6 +33,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.browser.GeckoEngineManager
 import com.example.browser.TabLiveState
 import com.example.browser.TabSessionListener
+import com.example.browser.WebPromptRequest
 import com.example.ui.BrowserUiState
 import com.example.ui.BrowserViewModel
 import com.example.ui.components.BrowserTopBar
@@ -40,6 +42,7 @@ import com.example.ui.components.NewTabSetupDialog
 import com.example.ui.components.RenameTabDialog
 import com.example.ui.components.TabConfigDialog
 import com.example.ui.components.TabManagerGridScreen
+import com.example.ui.components.WebPromptDialogHost
 import com.example.ui.theme.ElevatedContainer
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.SlateTextPrimary
@@ -50,6 +53,7 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: BrowserViewModel by viewModels()
     private lateinit var engineManager: GeckoEngineManager
+    private val webPromptQueue = mutableStateListOf<WebPromptRequest>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,23 +89,36 @@ class MainActivity : ComponentActivity() {
                 override fun onSessionCrashed(tabId: String) {
                     engineManager.reload(tabId)
                 }
+
+                override fun onWebPrompt(request: WebPromptRequest) {
+                    runOnUiThread {
+                        webPromptQueue.add(request)
+                    }
+                }
             }
         )
 
         setContent {
             VaultTabTheme {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+                val activeWebPrompt = webPromptQueue.firstOrNull()
                 VaultBrowserRoot(
                     uiState = uiState,
                     engineManager = engineManager,
                     activity = this,
-                    viewModel = viewModel
+                    viewModel = viewModel,
+                    activeWebPrompt = activeWebPrompt,
+                    onWebPromptFinished = { prompt ->
+                        webPromptQueue.remove(prompt)
+                    }
                 )
             }
         }
     }
 
     override fun onDestroy() {
+        webPromptQueue.forEach { it.dismiss() }
+        webPromptQueue.clear()
         if (::engineManager.isInitialized) {
             engineManager.releaseAllOnDestroy()
         }
@@ -114,7 +131,9 @@ private fun VaultBrowserRoot(
     uiState: BrowserUiState,
     engineManager: GeckoEngineManager,
     activity: ComponentActivity,
-    viewModel: BrowserViewModel
+    viewModel: BrowserViewModel,
+    activeWebPrompt: WebPromptRequest?,
+    onWebPromptFinished: (WebPromptRequest) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -145,9 +164,10 @@ private fun VaultBrowserRoot(
         }
     }
 
-    // Handle system Back cleanly across modals, find bar, tab grid, and browser history
+    // Handle system Back cleanly across modals, web prompts, find bar, tab grid, and browser history
     BackHandler(
-        enabled = uiState.editingTab != null ||
+        enabled = activeWebPrompt != null ||
+            uiState.editingTab != null ||
             uiState.renamingTab != null ||
             uiState.closingTabConfirmation != null ||
             uiState.newTabSetupSuggestedSlot != null ||
@@ -156,6 +176,10 @@ private fun VaultBrowserRoot(
             activeLiveState.canGoBack
     ) {
         when {
+            activeWebPrompt != null -> {
+                activeWebPrompt.dismiss()
+                onWebPromptFinished(activeWebPrompt)
+            }
             uiState.editingTab != null -> viewModel.dismissTabConfig()
             uiState.renamingTab != null -> viewModel.dismissRenameDialog()
             uiState.closingTabConfirmation != null -> viewModel.dismissCloseTabConfirmation()
@@ -415,6 +439,14 @@ private fun VaultBrowserRoot(
                         }
                     }
                 }
+            )
+        }
+
+        // Native dark-theme prompts for <select> dropdowns, alerts, confirms, text/date/color inputs, and files
+        activeWebPrompt?.let { prompt ->
+            WebPromptDialogHost(
+                prompt = prompt,
+                onFinished = { onWebPromptFinished(prompt) }
             )
         }
 

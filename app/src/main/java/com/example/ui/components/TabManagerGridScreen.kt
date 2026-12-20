@@ -83,6 +83,8 @@ fun TabManagerGridScreen(
     openTabs: List<TabProfileEntity>,
     archivedProfiles: List<TabProfileEntity>,
     activeTabId: String?,
+    launchedTabIds: Set<String>,
+    canReturnToActiveTab: Boolean,
     liveStates: Map<String, TabLiveState>,
     thumbnails: Map<String, Bitmap>,
     canCreateNewTab: Boolean,
@@ -91,6 +93,7 @@ fun TabManagerGridScreen(
     onRequestCloseTab: (TabProfileEntity) -> Unit,
     onEditTabConfig: (TabProfileEntity) -> Unit,
     onRestoreArchived: (TabProfileEntity) -> Unit,
+    onEditArchived: (TabProfileEntity) -> Unit,
     onDeleteArchived: (TabProfileEntity) -> Unit,
     onReturnToActiveTab: () -> Unit,
     modifier: Modifier = Modifier
@@ -124,7 +127,10 @@ fun TabManagerGridScreen(
                     color = SlateTextPrimary
                 )
                 Spacer(modifier = Modifier.height(2.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
                         color = if (canCreateNewTab) com.example.ui.theme.ChromeBlueContainer else AmberProxy.copy(alpha = 0.2f)
@@ -136,21 +142,35 @@ fun TabManagerGridScreen(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
-                    if (!canCreateNewTab) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.tab_limit_reached),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = AmberProxy,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    if (archivedProfiles.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = ElevatedContainer,
+                            border = BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.6f))
+                        ) {
+                            Text(
+                                text = "${archivedProfiles.size} en disco",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SlateTextSecondary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
                     }
+                }
+                if (!canCreateNewTab) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = stringResource(R.string.tab_limit_reached),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AmberProxy,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (activeTabId != null && openTabs.isNotEmpty()) {
+                if (canReturnToActiveTab) {
                     TextButton(
                         onClick = onReturnToActiveTab,
                         modifier = Modifier
@@ -233,30 +253,33 @@ fun TabManagerGridScreen(
                     ) {
                         Icon(Icons.Rounded.Add, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Abrir Contenedor 1")
+                        Text("Crear primer perfil")
                     }
                 }
             }
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(openTabs, key = { it.id }) { tab ->
-                    val live = liveStates[tab.id]
-                    val thumb = thumbnails[tab.id]
-                    TabGridCard(
-                        tab = tab,
-                        liveState = live,
-                        thumbnail = thumb,
-                        isActive = tab.id == activeTabId,
-                        onSelect = { onSelectTab(tab) },
-                        onClose = { onRequestCloseTab(tab) },
-                        onEditConfig = { onEditTabConfig(tab) }
-                    )
+                if (openTabs.isNotEmpty()) {
+                    items(openTabs, key = { it.id }) { tab ->
+                        val live = liveStates[tab.id]
+                        val thumb = thumbnails[tab.id]
+                        TabGridCard(
+                            tab = tab,
+                            liveState = live,
+                            thumbnail = thumb,
+                            isActive = tab.id == activeTabId,
+                            isLaunched = tab.id in launchedTabIds,
+                            onSelect = { onSelectTab(tab) },
+                            onClose = { onRequestCloseTab(tab) },
+                            onEditConfig = { onEditTabConfig(tab) }
+                        )
+                    }
                 }
 
                 if (archivedProfiles.isNotEmpty()) {
@@ -264,7 +287,7 @@ fun TabManagerGridScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 14.dp, bottom = 4.dp)
+                                .padding(top = if (openTabs.isNotEmpty()) 14.dp else 4.dp, bottom = 4.dp)
                         ) {
                             Text(
                                 text = stringResource(R.string.restore_archived_title),
@@ -280,6 +303,7 @@ fun TabManagerGridScreen(
                             profile = archived,
                             canRestore = canCreateNewTab,
                             onRestore = { onRestoreArchived(archived) },
+                            onEdit = { onEditArchived(archived) },
                             onDelete = { onDeleteArchived(archived) }
                         )
                     }
@@ -295,6 +319,7 @@ private fun TabGridCard(
     liveState: TabLiveState?,
     thumbnail: Bitmap?,
     isActive: Boolean,
+    isLaunched: Boolean,
     onSelect: () -> Unit,
     onClose: () -> Unit,
     onEditConfig: () -> Unit
@@ -426,6 +451,26 @@ private fun TabGridCard(
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
+
+                // Bottom-right session memory state badge
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (isLaunched) TealContainer.copy(alpha = 0.9f) else ObsidianBg.copy(alpha = 0.86f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isLaunched) CyberTeal.copy(alpha = 0.6f) else HairlineBorder.copy(alpha = 0.7f)
+                    ),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                ) {
+                    Text(
+                        text = if (isLaunched) "Activa" else "Listo",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isLaunched) CyberTeal else SlateTextMuted,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
             }
 
             // Card Footer: Page Title + Proxy Status
@@ -467,20 +512,29 @@ private fun ArchivedProfileCard(
     profile: TabProfileEntity,
     canRestore: Boolean,
     onRestore: () -> Unit,
+    onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val proxyConfig = profile.toProxyConfig()
+    val hasProxy = proxyConfig.isConfigured
+    val devicePreset = profile.toDevicePreset()
+
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MidnightSurface,
         border = BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.7f)),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = canRestore, onClick = onRestore)
+            .testTag("archived_card_${profile.id}")
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = Icons.Rounded.FolderOpen,
                     contentDescription = null,
-                    tint = SlateTextSecondary,
+                    tint = if (hasProxy) AmberProxy else SlateTextSecondary,
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
@@ -492,13 +546,35 @@ private fun ArchivedProfileCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+                IconButton(
+                    onClick = onEdit,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .testTag("archived_edit_${profile.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = stringResource(R.string.cd_tab_settings),
+                        tint = SlateTextSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "profiles/${profile.profileDirName} • ${profile.toProxyConfig().summaryLabel()}",
+                text = "profiles/${profile.profileDirName}" +
+                    if (devicePreset != com.example.data.DevicePreset.NATIVE) " · ${devicePreset.shortBadge}" else "",
                 style = MaterialTheme.typography.labelSmall,
                 color = SlateTextMuted,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = proxyConfig.summaryLabel(),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (hasProxy) AmberProxy else CyberTeal,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -523,7 +599,9 @@ private fun ArchivedProfileCard(
 
                 IconButton(
                     onClick = onDelete,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag("archived_delete_${profile.id}")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.DeleteOutline,

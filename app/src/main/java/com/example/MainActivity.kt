@@ -95,6 +95,12 @@ class MainActivity : ComponentActivity() {
                         webPromptQueue.add(request)
                     }
                 }
+
+                override fun onProxyError(message: String) {
+                    runOnUiThread {
+                        viewModel.showStatusMessage(message)
+                    }
+                }
             }
         )
 
@@ -140,18 +146,8 @@ private fun VaultBrowserRoot(
     val activeTab = uiState.activeTab
     val activeLiveState = activeTab?.let { uiState.liveStates[it.id] } ?: TabLiveState()
 
-    // Ensure every open tab has its live GeckoView + GeckoSession attached in the FrameLayout
-    LaunchedEffect(uiState.openTabs, uiState.isInitialized) {
-        if (uiState.isInitialized) {
-            uiState.openTabs.forEach { tab ->
-                val shouldBeActive = !uiState.showTabGrid && tab.id == uiState.activeTabId
-                engineManager.ensureTabSession(tab, activity, makeActive = shouldBeActive)
-            }
-            engineManager.setVisibleTab(uiState.activeTabId, uiState.showTabGrid)
-        }
-    }
-
-    // Keep visibility synced whenever activeTabId or showTabGrid changes
+    // Do NOT auto-launch profiles on startup: GeckoView sessions start only when the user
+    // selects, restores, or creates a profile from the menu.
     LaunchedEffect(uiState.activeTabId, uiState.showTabGrid) {
         engineManager.setVisibleTab(uiState.activeTabId, uiState.showTabGrid)
     }
@@ -172,7 +168,7 @@ private fun VaultBrowserRoot(
             uiState.closingTabConfirmation != null ||
             uiState.newTabSetupSuggestedSlot != null ||
             uiState.findInPage.isActive ||
-            (uiState.showTabGrid && uiState.openTabs.isNotEmpty()) ||
+            (uiState.showTabGrid && uiState.canReturnToActiveTab) ||
             activeLiveState.canGoBack
     ) {
         when {
@@ -188,7 +184,7 @@ private fun VaultBrowserRoot(
                 activeTab?.let { engineManager.clearFindInPage(it.id) }
                 viewModel.closeFindInPage()
             }
-            uiState.showTabGrid && uiState.openTabs.isNotEmpty() -> {
+            uiState.showTabGrid && uiState.canReturnToActiveTab -> {
                 viewModel.setTabGridVisible(false)
             }
             activeTab != null && activeLiveState.canGoBack -> {
@@ -338,11 +334,15 @@ private fun VaultBrowserRoot(
                     openTabs = uiState.openTabs,
                     archivedProfiles = uiState.archivedProfiles,
                     activeTabId = uiState.activeTabId,
+                    launchedTabIds = uiState.launchedTabIds,
+                    canReturnToActiveTab = uiState.canReturnToActiveTab,
                     liveStates = uiState.liveStates,
                     thumbnails = uiState.thumbnails,
                     canCreateNewTab = uiState.canCreateNewTab,
                     onSelectTab = { tab ->
                         viewModel.selectTab(tab.id)
+                        engineManager.ensureTabSession(tab, activity, makeActive = true)
+                        engineManager.setVisibleTab(tab.id, false)
                     },
                     onCreateNewTab = {
                         viewModel.requestNewTabSetup()
@@ -358,6 +358,9 @@ private fun VaultBrowserRoot(
                             engineManager.ensureTabSession(restored, activity, makeActive = true)
                             engineManager.setVisibleTab(restored.id, false)
                         }
+                    },
+                    onEditArchived = { archived ->
+                        viewModel.openTabConfig(archived)
                     },
                     onDeleteArchived = { archived ->
                         viewModel.deleteArchivedProfile(archived.id) { deleted, hasRemaining ->

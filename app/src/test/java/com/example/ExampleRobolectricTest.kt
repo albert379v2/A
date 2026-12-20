@@ -210,4 +210,51 @@ class ExampleRobolectricTest {
             first.contextId == second.contextId
         )
     }
+
+    @Test
+    fun parsesProxyUrlAndCredentialsAndEncodesBasicAuthHeader() {
+        val fullUrl = ProxyConfig.parseInput(
+            selectedType = ProxyType.SOCKS5,
+            rawHost = "HTTP://alice:s3cr3t@23.23.1.2:8080/path",
+            rawPortText = "",
+            rawUsername = "",
+            rawPassword = ""
+        ).getOrThrow()
+
+        assertEquals(ProxyType.HTTP, fullUrl.type)
+        assertEquals("23.23.1.2", fullUrl.host)
+        assertEquals(8080, fullUrl.port)
+        assertEquals("alice", fullUrl.username)
+        assertEquals("s3cr3t", fullUrl.password)
+        assertEquals("Basic YWxpY2U6czNjcjN0", fullUrl.toBasicAuthHeader())
+
+        val hostPort = ProxyConfig.parseInput(
+            selectedType = ProxyType.HTTP,
+            rawHost = "23.23.1.2:3128",
+            rawPortText = "",
+            rawUsername = "bob",
+            rawPassword = "pw"
+        ).getOrThrow()
+
+        assertEquals("23.23.1.2", hostPort.host)
+        assertEquals(3128, hostPort.port)
+        assertEquals("bob", hostPort.username)
+        assertEquals("pw", hostPort.password)
+
+        assertTrue(
+            ProxyConfig.parseInput(ProxyType.HTTP, "", "8080", "", "").isFailure
+        )
+        assertTrue(
+            ProxyConfig.parseInput(ProxyType.HTTP, "23.23.1.2", "99999", "", "").isFailure
+        )
+        assertNull(
+            ProxyConfig(type = ProxyType.HTTP, host = "23.23.1.2", port = 8080).toBasicAuthHeader()
+        )
+    }
+
+    @Test
+    fun loadExistingProfilesDoesNotAutoCreateProfileOnEmptyDatabase() = runTest {
+        val existing = repository.loadExistingProfiles()
+        assertTrue("Empty DB must stay empty on startup menu", existing.isEmpty())
+    }
 }

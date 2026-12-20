@@ -10,6 +10,36 @@ let registeredPreSpoof = null;
 let lastPreSpoofJson = "";
 let preSpoofSeq = 0;
 
+function isSharedCookieStore(storeId) {
+  return !storeId || storeId === "firefox-default" || storeId === "firefox-private";
+}
+
+function utf8ToBase64(input) {
+  try {
+    const bytes = new TextEncoder().encode(input);
+    let binary = "";
+    for (let i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary);
+  } catch (e) {
+    try {
+      return btoa(unescape(encodeURIComponent(input)));
+    } catch (e2) {
+      return "";
+    }
+  }
+}
+
+function notifyProxyError(message) {
+  if (!message) return;
+  try {
+    if (nativePort) {
+      nativePort.postMessage({ type: "proxyError", message: String(message) });
+    }
+  } catch (e) {}
+}
+
 function shouldBlockWebRtcForActive() {
   const activeSpoof = activeContextId ? spoofsByContext[activeContextId] : null;
   if (activeSpoof && typeof activeSpoof.blockWebRtc === "boolean") {
@@ -81,7 +111,7 @@ function connectHostPort() {
         }
         syncWebRtcPrivacy();
         syncPreSpoofContentScript();
-      } else if (msg.type === "bindCookieStore" && msg.cookieStoreId && msg.contextId) {
+      } else if (msg.type === "bindCookieStore" && !isSharedCookieStore(msg.cookieStoreId) && msg.contextId) {
         cookieStoreToContext[msg.cookieStoreId] = msg.contextId;
       }
     });
@@ -103,7 +133,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     if (typeof sender.tab.id === "number" && sender.tab.id >= 0) {
       tabToContext[sender.tab.id] = msg.contextId;
     }
-    if (sender.tab.cookieStoreId && sender.tab.cookieStoreId !== "firefox-default") {
+    if (!isSharedCookieStore(sender.tab.cookieStoreId)) {
       cookieStoreToContext[sender.tab.cookieStoreId] = msg.contextId;
     }
     if (nativePort) {
@@ -111,7 +141,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
         nativePort.postMessage({
           type: "tabBound",
           tabId: sender.tab.id,
-          cookieStoreId: sender.tab.cookieStoreId || "",
+          cookieStoreId: isSharedCookieStore(sender.tab.cookieStoreId) ? "" : sender.tab.cookieStoreId,
           contextId: msg.contextId
         });
       } catch (e) {}
@@ -121,7 +151,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
 
 async function resolveContextId(requestDetails) {
   const storeId = requestDetails.cookieStoreId || "";
-  if (storeId && cookieStoreToContext[storeId]) {
+  if (!isSharedCookieStore(storeId) && cookieStoreToContext[storeId]) {
     return cookieStoreToContext[storeId];
   }
   const tabId = typeof requestDetails.tabId === "number" ? requestDetails.tabId : -1;
@@ -133,23 +163,25 @@ async function resolveContextId(requestDetails) {
       browser.runtime.sendNativeMessage(NATIVE_HOST, {
         type: "resolve",
         tabId: tabId,
-        cookieStoreId: storeId,
+        cookieStoreId: isSharedCookieStore(storeId) ? "" : storeId,
         url: requestDetails.url || ""
       }),
-      new Promise((resolve) => setTimeout(() => resolve(null), 150))
+      new Promise((resolve) => setTimeout(() => resolve(null), 1500))
     ]);
-    if (res && res.contextId) {
-      if (tabId >= 0) tabToContext[tabId] = res.contextId;
-      if (storeId && storeId !== "firefox-default") {
-        cookieStoreToContext[storeId] = res.contextId;
-      }
+    if (res) {
       if (res.rules) {
         rulesByContext = res.rules;
       }
       if (res.spoofs) {
         spoofsByContext = res.spoofs;
       }
-      return res.contextId;
+      if (res.contextId) {
+        if (tabId >= 0) tabToContext[tabId] = res.contextId;
+        if (!isSharedCookieStore(storeId)) {
+          cookieStoreToContext[storeId] = res.contextId;
+        }
+        return res.contextId;
+      }
     }
   } catch (e) {}
   return activeContextId || "";
@@ -157,7 +189,7 @@ async function resolveContextId(requestDetails) {
 
 function resolveContextSync(details) {
   const storeId = details.cookieStoreId || "";
-  if (storeId && cookieStoreToContext[storeId]) {
+  if (!isSharedCookieStore(storeId) && cookieStoreToContext[storeId]) {
     return cookieStoreToContext[storeId];
   }
   const tabId = typeof details.tabId === "number" ? details.tabId : -1;
@@ -167,46 +199,79 @@ function resolveContextSync(details) {
   return activeContextId || "";
 }
 
-function buildProxyInfo(rule) {
-  if (!rule || !rule.type || rule.type === "direct" || !rule.host || !rule.port) {
+function normalizeProxyHost(rawHost) {
+  if (!rawHost || typeof rawHost !== "string") return "";
+  let host = rawHost.trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/^socks5?:\/\//i, "");
+  const slashIdx = host.indexOf("/");
+  if (slashIdx >= 0) {
+    host = host.slice(0, slashIdx);
+  }
+  const atIdx = host.lastIndexOf("@");
+  if (atIdx >= 0) {
+    host = host.slice(atIdx + 1);
+  }
+  return host.trim();
+}
+
+function buildProxyInfo(rule, ctxId) {
+  if (!rule || !rule.type || rule.type === "direct") {
     return { type: "direct" };
   }
+  const cleanHost = normalizeProxyHost(rule.host);
   const portNum = Number(rule.port);
-  if (!Number.isFinite(portNum) || portNum <= 0 || portNum > 65535) {
+  if (!cleanHost || cleanHost.includes(" ") || !Number.isFinite(portNum) || portNum <= 0 || portNum > 65535) {
     return { type: "direct" };
   }
+
+  const isolationKey = ctxId ? String(ctxId) : "";
+
   if (rule.type === "socks") {
     const info = {
       type: "socks",
-      host: rule.host,
+      host: cleanHost,
       port: portNum,
-      proxyDNS: true
+      proxyDNS: true,
+      failoverTimeout: 15
     };
+    if (isolationKey) info.connectionIsolationKey = isolationKey;
     if (rule.username) {
       info.username = rule.username;
       info.password = rule.password || "";
     }
     return info;
   }
-  if (rule.type === "https") {
-    return {
-      type: "https",
-      host: rule.host,
-      port: portNum
-    };
-  }
-  return {
-    type: "http",
-    host: rule.host,
-    port: portNum
+
+  const proxyType = rule.type === "https" ? "https" : "http";
+  const info = {
+    type: proxyType,
+    host: cleanHost,
+    port: portNum,
+    failoverTimeout: 15
   };
+  if (isolationKey) info.connectionIsolationKey = isolationKey;
+  if (rule.username) {
+    const encoded = utf8ToBase64(`${rule.username}:${rule.password || ""}`);
+    if (encoded) {
+      info.proxyAuthorizationHeader = `Basic ${encoded}`;
+    }
+  }
+  return info;
+}
+
+if (browser.proxy && browser.proxy.onError) {
+  browser.proxy.onError.addListener((error) => {
+    const msg = error && error.message ? error.message : String(error);
+    notifyProxyError(`Proxy error: ${msg}`);
+  });
 }
 
 browser.proxy.onRequest.addListener(
   async (requestDetails) => {
     const ctxId = await resolveContextId(requestDetails);
     const rule = ctxId ? rulesByContext[ctxId] : null;
-    return buildProxyInfo(rule);
+    return buildProxyInfo(rule, ctxId);
   },
   { urls: ["<all_urls>"] }
 );
@@ -252,11 +317,28 @@ browser.webRequest.onBeforeSendHeaders.addListener(
   ["blocking", "requestHeaders"]
 );
 
+function findRuleByChallenger(challenger) {
+  if (!challenger || !challenger.host) return null;
+  const targetHost = String(challenger.host).trim().toLowerCase();
+  const targetPort = Number(challenger.port);
+  for (const rule of Object.values(rulesByContext)) {
+    if (!rule || rule.type === "direct" || !rule.username) continue;
+    const ruleHost = normalizeProxyHost(rule.host).toLowerCase();
+    if (ruleHost === targetHost && Number(rule.port) === targetPort) {
+      return rule;
+    }
+  }
+  return null;
+}
+
 browser.webRequest.onAuthRequired.addListener(
   async (details) => {
     if (!details.isProxy) return {};
     const ctxId = await resolveContextId(details);
-    const rule = ctxId ? rulesByContext[ctxId] : null;
+    let rule = ctxId ? rulesByContext[ctxId] : null;
+    if ((!rule || !rule.username) && details.challenger) {
+      rule = findRuleByChallenger(details.challenger);
+    }
     if (rule && rule.username) {
       return {
         authCredentials: {

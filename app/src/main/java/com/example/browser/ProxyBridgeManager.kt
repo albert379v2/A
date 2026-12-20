@@ -108,6 +108,12 @@ class ProxyBridgeManager {
     @Volatile
     private var hostPort: WebExtension.Port? = null
 
+    @Volatile
+    var onProxyError: ((String) -> Unit)? = null
+
+    private fun isSharedCookieStore(storeId: String): Boolean =
+        storeId.isBlank() || storeId == "firefox-default" || storeId == "firefox-private"
+
     fun whenReady(action: () -> Unit) {
         if (isExtensionReady) {
             action()
@@ -240,9 +246,9 @@ class ProxyBridgeManager {
                     put("type", ProxyType.DIRECT.scheme)
                 } else {
                     put("type", config.type.scheme)
-                    put("host", config.host)
+                    put("host", ProxyConfig.normalizeHost(config.host))
                     put("port", config.port)
-                    put("username", config.username)
+                    put("username", config.username.trim())
                     put("password", config.password)
                 }
             })
@@ -269,7 +275,7 @@ class ProxyBridgeManager {
                 val tabId = json.optInt("tabId", -1)
                 val storeId = json.optString("cookieStoreId", "")
                 val resolvedCtx = when {
-                    storeId.isNotBlank() && cookieStoreToContext.containsKey(storeId) ->
+                    !isSharedCookieStore(storeId) && cookieStoreToContext.containsKey(storeId) ->
                         cookieStoreToContext[storeId] ?: activeContextId
                     tabId >= 0 && tabIdToContext.containsKey(tabId) ->
                         tabIdToContext[tabId] ?: activeContextId
@@ -292,13 +298,20 @@ class ProxyBridgeManager {
                     val json = message as? JSONObject ?: return
                     when (json.optString("type")) {
                         "ready" -> pushStateToExtension()
+                        "proxyError" -> {
+                            val err = json.optString("message", "").trim()
+                            if (err.isNotEmpty()) {
+                                Log.w(TAG, err)
+                                onProxyError?.invoke(err)
+                            }
+                        }
                         "tabBound" -> {
                             val tabId = json.optInt("tabId", -1)
                             val storeId = json.optString("cookieStoreId", "")
                             val ctxId = json.optString("contextId", "")
                             if (ctxId.isNotBlank()) {
                                 if (tabId >= 0) tabIdToContext[tabId] = ctxId
-                                if (storeId.isNotBlank() && storeId != "firefox-default") {
+                                if (!isSharedCookieStore(storeId)) {
                                     cookieStoreToContext[storeId] = ctxId
                                 }
                             }

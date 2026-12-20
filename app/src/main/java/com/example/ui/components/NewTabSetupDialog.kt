@@ -20,6 +20,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Casino
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -29,12 +32,14 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -46,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,12 +61,15 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.browser.ProxyTestResult
+import com.example.browser.ProxyTester
 import com.example.data.DevicePreset
 import com.example.data.NewTabProfileConfig
 import com.example.data.ProfileLocale
 import com.example.data.ProxyConfig
 import com.example.data.ProxyType
 import com.example.data.TabProfileRepository
+import kotlinx.coroutines.launch
 import com.example.ui.theme.AmberProxy
 import com.example.ui.theme.ChromeBlue
 import com.example.ui.theme.CoralAlert
@@ -93,6 +102,7 @@ fun NewTabSetupDialog(
     var blockWebRtc by remember { mutableStateOf(true) }
     var fingerprintSeed by remember { mutableIntStateOf(Random.nextInt(10000, 999999)) }
 
+    val scope = rememberCoroutineScope()
     var proxyType by remember { mutableStateOf(ProxyType.DIRECT) }
     var host by remember { mutableStateOf("") }
     var portText by remember { mutableStateOf("") }
@@ -100,6 +110,8 @@ fun NewTabSetupDialog(
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
+    var testingProxy by remember { mutableStateOf(false) }
+    var proxyTestResult by remember { mutableStateOf<ProxyTestResult?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -363,6 +375,7 @@ fun NewTabSetupDialog(
                             onClick = {
                                 proxyType = type
                                 validationError = null
+                                proxyTestResult = null
                             },
                             label = {
                                 Text(
@@ -383,12 +396,18 @@ fun NewTabSetupDialog(
 
                 AnimatedVisibility(visible = proxyType != ProxyType.DIRECT) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Puedes pegar host:puerto o http://usuario:clave@host:puerto en Host.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateTextMuted
+                        )
                         Row(modifier = Modifier.fillMaxWidth()) {
                             OutlinedTextField(
                                 value = host,
                                 onValueChange = {
                                     host = it
                                     validationError = null
+                                    proxyTestResult = null
                                 },
                                 label = { Text("Host / IP") },
                                 singleLine = true,
@@ -403,6 +422,7 @@ fun NewTabSetupDialog(
                                     if (input.all { it.isDigit() } && input.length <= 5) {
                                         portText = input
                                         validationError = null
+                                        proxyTestResult = null
                                     }
                                 },
                                 label = { Text("Puerto") },
@@ -416,7 +436,10 @@ fun NewTabSetupDialog(
 
                         OutlinedTextField(
                             value = username,
-                            onValueChange = { username = it },
+                            onValueChange = {
+                                username = it
+                                proxyTestResult = null
+                            },
                             label = { Text("Usuario (opcional)") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
@@ -424,7 +447,10 @@ fun NewTabSetupDialog(
 
                         OutlinedTextField(
                             value = password,
-                            onValueChange = { password = it },
+                            onValueChange = {
+                                password = it
+                                proxyTestResult = null
+                            },
                             label = { Text("Contraseña (opcional)") },
                             singleLine = true,
                             visualTransformation = if (showPassword) {
@@ -447,6 +473,91 @@ fun NewTabSetupDialog(
                             },
                             modifier = Modifier.fillMaxWidth()
                         )
+
+                        OutlinedButton(
+                            onClick = {
+                                val parsed = ProxyConfig.parseInput(
+                                    selectedType = proxyType,
+                                    rawHost = host,
+                                    rawPortText = portText,
+                                    rawUsername = username,
+                                    rawPassword = password
+                                ).getOrElse { err ->
+                                    validationError = err.message ?: "Proxy inválido."
+                                    proxyTestResult = null
+                                    return@OutlinedButton
+                                }
+                                proxyType = parsed.type
+                                host = parsed.host
+                                portText = parsed.port.toString()
+                                username = parsed.username
+                                password = parsed.password
+                                validationError = null
+                                proxyTestResult = null
+                                testingProxy = true
+                                scope.launch {
+                                    val result = ProxyTester.test(parsed)
+                                    proxyTestResult = result
+                                    testingProxy = false
+                                }
+                            },
+                            enabled = !testingProxy,
+                            border = BorderStroke(1.dp, AmberProxy.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("new_tab_test_proxy_button")
+                        ) {
+                            if (testingProxy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = AmberProxy
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Probando conexión…", color = AmberProxy)
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.NetworkCheck,
+                                    contentDescription = null,
+                                    tint = AmberProxy,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Probar proxy", color = AmberProxy)
+                            }
+                        }
+
+                        proxyTestResult?.let { result ->
+                            val accent = if (result.ok) CyberTeal else CoralAlert
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = accent.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = if (result.ok) {
+                                            Icons.Rounded.CheckCircle
+                                        } else {
+                                            Icons.Rounded.ErrorOutline
+                                        },
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = result.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = accent
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -466,26 +577,15 @@ fun NewTabSetupDialog(
                         validationError = "Ingresa un User-Agent personalizado o elige un modelo."
                         return@Button
                     }
-                    val finalProxy = if (proxyType == ProxyType.DIRECT) {
-                        ProxyConfig(type = ProxyType.DIRECT)
-                    } else {
-                        val trimmedHost = host.trim()
-                        val parsedPort = portText.toIntOrNull() ?: 0
-                        if (trimmedHost.isEmpty()) {
-                            validationError = "Ingresa un Host o IP válido para el proxy."
-                            return@Button
-                        }
-                        if (parsedPort !in 1..65535) {
-                            validationError = "Ingresa un puerto válido entre 1 y 65535."
-                            return@Button
-                        }
-                        ProxyConfig(
-                            type = proxyType,
-                            host = trimmedHost,
-                            port = parsedPort,
-                            username = username.trim(),
-                            password = password
-                        )
+                    val finalProxy = ProxyConfig.parseInput(
+                        selectedType = proxyType,
+                        rawHost = host,
+                        rawPortText = portText,
+                        rawUsername = username,
+                        rawPassword = password
+                    ).getOrElse { err ->
+                        validationError = err.message ?: "Proxy inválido."
+                        return@Button
                     }
                     onCreateTab(
                         NewTabProfileConfig(

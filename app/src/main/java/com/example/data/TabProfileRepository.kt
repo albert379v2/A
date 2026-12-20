@@ -16,16 +16,20 @@ class TabProfileRepository(
     val openTabs: Flow<List<TabProfileEntity>> = dao.observeOpenTabs()
     val archivedProfiles: Flow<List<TabProfileEntity>> = dao.observeArchivedProfiles()
 
-    suspend fun ensureInitialTab(): List<TabProfileEntity> {
+    suspend fun loadExistingProfiles(): List<TabProfileEntity> {
         val existingOpen = dao.getOpenTabsSync()
-        if (existingOpen.isNotEmpty()) {
-            existingOpen.forEach { profile ->
-                storageManager.ensureProfileDirectory(profile.profileDirName, profile.contextId)
-            }
-            purgeContextDiskArtifacts(targetContextId = null, wipeCaches = false)
-            return existingOpen
+        existingOpen.forEach { profile ->
+            storageManager.ensureProfileDirectory(profile.profileDirName, profile.contextId)
         }
         purgeContextDiskArtifacts(targetContextId = null, wipeCaches = false)
+        return existingOpen
+    }
+
+    suspend fun ensureInitialTab(): List<TabProfileEntity> {
+        val existingOpen = loadExistingProfiles()
+        if (existingOpen.isNotEmpty()) {
+            return existingOpen
+        }
         val created = createNewTab()
         return if (created != null) listOf(created) else emptyList()
     }

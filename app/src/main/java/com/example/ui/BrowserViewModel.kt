@@ -31,7 +31,8 @@ data class BrowserUiState(
     val openTabs: List<TabProfileEntity> = emptyList(),
     val archivedProfiles: List<TabProfileEntity> = emptyList(),
     val activeTabId: String? = null,
-    val showTabGrid: Boolean = false,
+    val launchedTabIds: Set<String> = emptySet(),
+    val showTabGrid: Boolean = true,
     val liveStates: Map<String, TabLiveState> = emptyMap(),
     val thumbnails: Map<String, Bitmap> = emptyMap(),
     val editingTab: TabProfileEntity? = null,
@@ -43,7 +44,10 @@ data class BrowserUiState(
     val isInitialized: Boolean = false
 ) {
     val activeTab: TabProfileEntity?
-        get() = openTabs.firstOrNull { it.id == activeTabId } ?: openTabs.firstOrNull()
+        get() = activeTabId?.let { id -> openTabs.firstOrNull { it.id == id } }
+
+    val canReturnToActiveTab: Boolean
+        get() = activeTabId != null && activeTabId in launchedTabIds && openTabs.any { it.id == activeTabId }
 
     val canCreateNewTab: Boolean
         get() = openTabs.size < TabProfileRepository.MAX_OPEN_TABS
@@ -56,7 +60,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val repository = TabProfileRepository(database.tabProfileDao(), storageManager)
 
     private val activeTabIdFlow = MutableStateFlow<String?>(null)
-    private val showTabGridFlow = MutableStateFlow(false)
+    private val launchedTabIdsFlow = MutableStateFlow<Set<String>>(emptySet())
+    private val showTabGridFlow = MutableStateFlow(true)
     private val liveStatesFlow = MutableStateFlow<Map<String, TabLiveState>>(emptyMap())
     private val thumbnailsFlow = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
     private val editingTabFlow = MutableStateFlow<TabProfileEntity?>(null)
@@ -69,6 +74,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private data class NavigationSlices(
         val activeTabId: String?,
+        val launchedTabIds: Set<String>,
         val showTabGrid: Boolean,
         val liveStates: Map<String, TabLiveState>,
         val thumbnails: Map<String, Bitmap>
@@ -86,10 +92,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val navigationSlicesFlow = combine(
         activeTabIdFlow,
+        launchedTabIdsFlow,
         showTabGridFlow,
         liveStatesFlow,
         thumbnailsFlow
-    ) { a, g, l, t -> NavigationSlices(a, g, l, t) }
+    ) { a, launched, g, l, t -> NavigationSlices(a, launched, g, l, t) }
 
     private val modalSlicesFlow = combine(
         combine(editingTabFlow, renamingTabFlow, closingTabFlow, newTabSetupSlotFlow) { e, r, c, n ->
@@ -121,15 +128,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         navigationSlicesFlow,
         modalSlicesFlow
     ) { openTabs, archived, nav, modal ->
-        val resolvedActiveId = when {
-            nav.activeTabId != null && openTabs.any { it.id == nav.activeTabId } -> nav.activeTabId
-            else -> openTabs.firstOrNull()?.id
-        }
+        val resolvedActiveId = nav.activeTabId?.takeIf { id -> openTabs.any { it.id == id } }
         BrowserUiState(
             openTabs = openTabs,
             archivedProfiles = archived,
             activeTabId = resolvedActiveId,
-            showTabGrid = nav.showTabGrid || openTabs.isEmpty(),
+            launchedTabIds = nav.launchedTabIds.filter { id -> openTabs.any { it.id == id } }.toSet(),
+            showTabGrid = nav.showTabGrid || resolvedActiveId == null || openTabs.isEmpty(),
             liveStates = nav.liveStates,
             thumbnails = nav.thumbnails,
             editingTab = modal.editingTab,
@@ -148,9 +153,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         viewModelScope.launch {
-            val initialTabs = repository.ensureInitialTab()
+            val existingOpen = repository.loadExistingProfiles()
             val loadedThumbs = HashMap<String, Bitmap>()
-            initialTabs.forEach { tab ->
+            existingOpen.forEach { tab ->
                 repository.loadThumbnail(tab.profileDirName)?.let { bmp ->
                     loadedThumbs[tab.id] = bmp
                 }
@@ -158,13 +163,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             if (loadedThumbs.isNotEmpty()) {
                 thumbnailsFlow.update { it + loadedThumbs }
             }
-            activeTabIdFlow.value = initialTabs.firstOrNull()?.id
+            // Do not auto-start any profile: always display the profile menu on launch.
+            activeTabIdFlow.value = null
+            showTabGridFlow.value = true
             initializedFlow.value = true
         }
     }
 
     fun selectTab(tabId: String) {
         activeTabIdFlow.value = tabId
+        launchedTabIdsFlow.update { it + tabId }
         showTabGridFlow.value = false
         findInPageFlow.value = FindInPageState()
     }
@@ -209,6 +217,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 return@launch
             }
             activeTabIdFlow.value = created.id
+            launchedTabIdsFlow.update { it + created.id }
             showTabGridFlow.value = false
             findInPageFlow.value = FindInPageState()
             onCreated(created)
@@ -324,6 +333,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         findInPageFlow.update { it.copy(currentMatch = current, totalMatches = total) }
     }
 
+    fun showStatusMessage(message: String) {
+        statusMessageFlow.value = message
+    }
+
     fun consumeStatusMessage() {
         statusMessageFlow.value = null
     }
@@ -345,16 +358,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             val closed = repository.closeTab(tabId, wipeData)
             closingTabFlow.value = null
             if (closed != null) {
+                launchedTabIdsFlow.update { it - tabId }
                 if (wipeData) {
                     thumbnailsFlow.update { it - tabId }
                     liveStatesFlow.update { it - tabId }
                 }
                 if (activeTabIdFlow.value == tabId) {
-                    val remaining = uiState.value.openTabs.filter { it.id != tabId }
-                    activeTabIdFlow.value = remaining.firstOrNull()?.id
-                    if (remaining.isEmpty()) {
-                        showTabGridFlow.value = true
-                    }
+                    activeTabIdFlow.value = null
+                    showTabGridFlow.value = true
                 }
                 val hasRemainingProfiles = repository.getAllContextIds().isNotEmpty()
                 onClosed(closed, hasRemainingProfiles)
@@ -369,6 +380,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 thumbnailsFlow.update { it + (restored.id to bmp) }
             }
             activeTabIdFlow.value = restored.id
+            launchedTabIdsFlow.update { it + restored.id }
             showTabGridFlow.value = false
             onRestored(restored)
         }
@@ -380,6 +392,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     ) {
         viewModelScope.launch {
             val deleted = repository.deleteArchivedProfile(tabId)
+            launchedTabIdsFlow.update { it - tabId }
             thumbnailsFlow.update { it - tabId }
             liveStatesFlow.update { it - tabId }
             if (deleted != null) {

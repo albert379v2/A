@@ -46,6 +46,6 @@
     <string name="restore_archived_title">Perfiles conservados en disco</string>
     <string name="restore_profile">Restaurar</string>
     <string name="wipe_profile">Eliminar</string>
-    <string name="empty_tabs_title">Sin pestañas activas</string>
-    <string name="empty_tabs_subtitle">Pulsa + para iniciar un contenedor GeckoView aislado con su propia carpeta y proxy.</string>
+    <string name="empty_tabs_title">Sin perfiles creados</string>
+    <string name="empty_tabs_subtitle">Pulsa + para crear un perfil aislado GeckoView con su propia carpeta, huella y proxy.</string>
 </resources>

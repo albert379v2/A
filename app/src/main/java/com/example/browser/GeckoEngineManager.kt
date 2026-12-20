@@ -19,6 +19,8 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.StorageController
+import org.mozilla.geckoview.WebRequestError
+import java.net.URLEncoder
 import kotlin.coroutines.resume
 
 data class TabLiveState(
@@ -38,6 +40,7 @@ interface TabSessionListener {
     fun onNavigationCapabilitiesChanged(tabId: String, canGoBack: Boolean, canGoForward: Boolean)
     fun onSessionCrashed(tabId: String)
     fun onWebPrompt(request: WebPromptRequest)
+    fun onProxyError(message: String)
 }
 
 /**
@@ -54,6 +57,12 @@ class GeckoEngineManager(
 ) {
     private val appContext = context.applicationContext
     val proxyBridge: ProxyBridgeManager = getOrCreateProxyBridge()
+
+    init {
+        proxyBridge.onProxyError = { msg ->
+            listener.onProxyError(msg)
+        }
+    }
 
     private val runtime: GeckoRuntime
         get() = getOrCreateRuntime(appContext, proxyBridge)
@@ -540,6 +549,56 @@ class GeckoEngineManager(
             ): GeckoResult<AllowOrDeny> {
                 return GeckoResult.allow()
             }
+
+            override fun onLoadError(
+                session: GeckoSession,
+                uri: String?,
+                error: WebRequestError
+            ): GeckoResult<String> {
+                val cfg = proxyBridge.getProxyConfigForSession(session)
+                val proxyInfoText = if (cfg != null && cfg.isConfigured) {
+                    "${cfg.type.displayName} ${cfg.host}:${cfg.port}"
+                } else {
+                    "Directo"
+                }
+                val (headline, explanation) = describeLoadError(error, cfg != null && cfg.isConfigured)
+                val safeUri = escapeHtml(uri.orEmpty())
+                val safeProxy = escapeHtml(proxyInfoText)
+                val safeHeadline = escapeHtml(headline)
+                val safeExplanation = escapeHtml(explanation)
+                val retryAction = if (!uri.isNullOrBlank()) {
+                    "window.location.href='${uri.replace("'", "\\'")}'"
+                } else {
+                    "window.history.back()"
+                }
+                val html = """
+                    <!DOCTYPE html>
+                    <html lang="es">
+                    <head>
+                    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+                    <meta charset="utf-8">
+                    <style>
+                      body { background:#17171A; color:#E8EAED; font-family:sans-serif; padding:28px 20px; margin:0; }
+                      .card { background:#202124; border:1px solid #3C4043; border-radius:16px; padding:20px; }
+                      h2 { color:#F28B82; font-size:18px; margin:0 0 10px 0; }
+                      p { color:#BDC1C6; font-size:14px; line-height:1.5; margin:8px 0; }
+                      .meta { background:#17171A; border:1px solid #3C4043; border-radius:10px; padding:10px 12px; margin:14px 0; font-size:12px; color:#8AB4F8; word-break:break-all; }
+                      button { background:#8AB4F8; color:#0B192C; border:none; border-radius:10px; padding:12px 18px; font-weight:600; font-size:14px; margin-top:8px; }
+                    </style>
+                    </head>
+                    <body>
+                      <div class="card">
+                        <h2>$safeHeadline</h2>
+                        <p>$safeExplanation</p>
+                        <div class="meta">Ruta: $safeProxy<br>URL: $safeUri<br>Código: ${error.code}</div>
+                        <button onclick="$retryAction">Reintentar</button>
+                      </div>
+                    </body>
+                    </html>
+                """.trimIndent()
+                val encoded = URLEncoder.encode(html, "UTF-8").replace("+", "%20")
+                return GeckoResult.fromValue("data:text/html;charset=utf-8,$encoded")
+            }
         }
 
         session.contentDelegate = object : GeckoSession.ContentDelegate {
@@ -648,6 +707,48 @@ class GeckoEngineManager(
             }
         }
     }
+
+    private fun describeLoadError(error: WebRequestError, hasProxy: Boolean): Pair<String, String> {
+        return when (error.code) {
+            WebRequestError.ERROR_PROXY_CONNECTION_REFUSED ->
+                "Conexión rechazada por el proxy" to
+                    "El servidor proxy no aceptó la conexión. Verifica el Host, el Puerto y que el proxy esté activo (o prueba si es SOCKS5 en vez de HTTP)."
+            WebRequestError.ERROR_UNKNOWN_PROXY_HOST ->
+                "No se encontró el servidor proxy" to
+                    "No se pudo resolver la dirección del proxy. Revisa que no tenga espacios ni errores de escritura."
+            WebRequestError.ERROR_NET_TIMEOUT ->
+                "Tiempo de espera agotado" to if (hasProxy) {
+                    "El proxy tardó demasiado en responder. Puede estar caído, saturado o requerir credenciales/whitelist de IP."
+                } else {
+                    "La página tardó demasiado en responder. Revisa tu conexión a internet."
+                }
+            WebRequestError.ERROR_NET_RESET, WebRequestError.ERROR_NET_INTERRUPT ->
+                "Conexión interrumpida" to if (hasProxy) {
+                    "El proxy cerró la conexión antes de cargar la página. Revisa usuario/contraseña (HTTP 407) o si el puerto corresponde a HTTPS/SOCKS5."
+                } else {
+                    "La conexión con el sitio se interrumpió."
+                }
+            WebRequestError.ERROR_SECURITY_SSL, WebRequestError.ERROR_SECURITY_BAD_CERT ->
+                "Error de certificado SSL/TLS" to
+                    "No se pudo establecer una conexión segura. Si usas un proxy HTTPS, verifica su certificado o prueba con tipo HTTP."
+            WebRequestError.ERROR_UNKNOWN_HOST ->
+                "No se encontró el sitio web" to
+                    "No se pudo resolver el dominio solicitado."
+            else ->
+                "No se pudo cargar la página" to if (hasProxy) {
+                    "Hubo un fallo al conectar a través del proxy configurado. Usa \"Probar proxy\" en Editar perfil para diagnosticarlo."
+                } else {
+                    "Comprueba la dirección web y tu conexión a internet."
+                }
+        }
+    }
+
+    private fun escapeHtml(text: String): String =
+        text.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&#39;")
 
     private val canGoBackMap = HashMap<String, Boolean>()
     private val canGoForwardMap = HashMap<String, Boolean>()

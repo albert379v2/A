@@ -11,6 +11,7 @@
     "proxy",
     "privacy",
     "webRequest",
+    "webRequestAuthProvider",
     "webRequestBlocking",
     "tabs",
     "nativeMessaging",

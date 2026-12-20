@@ -7,6 +7,10 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import com.example.data.ProxyConfig
 import com.example.data.TabProfileEntity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import org.mozilla.geckoview.AllowOrDeny
@@ -556,54 +560,82 @@ class GeckoEngineManager(
                 error: WebRequestError
             ): GeckoResult<String> {
                 val cfg = proxyBridge.getProxyConfigForSession(session)
-                val proxyInfoText = if (cfg != null && cfg.isConfigured) {
+                val hasProxy = cfg != null && cfg.isConfigured
+                val proxyInfoText = if (hasProxy) {
                     "${cfg.type.displayName} ${cfg.host}:${cfg.port}"
                 } else {
                     "Directo"
                 }
-                val (headline, explanation) = describeLoadError(error, cfg != null && cfg.isConfigured)
-                val safeUri = escapeHtml(uri.orEmpty())
-                val safeProxy = escapeHtml(proxyInfoText)
-                val safeHeadline = escapeHtml(headline)
-                val safeExplanation = escapeHtml(explanation)
-                val retryAction = if (!uri.isNullOrBlank()) {
-                    "window.location.href='${uri.replace("'", "\\'")}'"
-                } else {
-                    "window.history.back()"
+                val (headline, explanation) = describeLoadError(error, hasProxy)
+
+                fun buildErrorDataUri(diagText: String): String {
+                    val safeUri = escapeHtml(uri.orEmpty())
+                    val safeProxy = escapeHtml(proxyInfoText)
+                    val safeHeadline = escapeHtml(headline)
+                    val safeExplanation = escapeHtml(explanation)
+                    val safeDiag = escapeHtml(diagText)
+                    val diagBlock = if (safeDiag.isNotBlank()) {
+                        """<div class="diag"><b>Diagnóstico directo del proxy:</b><br>$safeDiag</div>"""
+                    } else {
+                        ""
+                    }
+                    val retryAction = if (!uri.isNullOrBlank()) {
+                        "window.location.href='${uri.replace("'", "\\'")}'"
+                    } else {
+                        "window.history.back()"
+                    }
+                    val html = """
+                        <!DOCTYPE html>
+                        <html lang="es">
+                        <head>
+                        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+                        <meta charset="utf-8">
+                        <style>
+                          body { background:#17171A; color:#E8EAED; font-family:sans-serif; padding:28px 20px; margin:0; }
+                          .card { background:#202124; border:1px solid #3C4043; border-radius:16px; padding:20px; }
+                          h2 { color:#F28B82; font-size:18px; margin:0 0 10px 0; }
+                          p { color:#BDC1C6; font-size:14px; line-height:1.5; margin:8px 0; }
+                          .meta { background:#17171A; border:1px solid #3C4043; border-radius:10px; padding:10px 12px; margin:14px 0; font-size:12px; color:#8AB4F8; word-break:break-all; }
+                          .diag { background:#2B1F1E; border:1px solid #6B3B38; border-radius:10px; padding:10px 12px; margin:12px 0; font-size:12px; color:#F6C2BD; line-height:1.45; word-break:break-word; }
+                          .actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+                          button { background:#8AB4F8; color:#0B192C; border:none; border-radius:10px; padding:11px 16px; font-weight:600; font-size:13px; }
+                          button.secondary { background:#303134; color:#E8EAED; border:1px solid #4A4D51; }
+                        </style>
+                        </head>
+                        <body>
+                          <div class="card">
+                            <h2>$safeHeadline</h2>
+                            <p>$safeExplanation</p>
+                            <div class="meta">Ruta: $safeProxy<br>URL: $safeUri<br>Código: ${error.code} (cat: ${error.category})</div>
+                            $diagBlock
+                            <div class="actions">
+                              <button onclick="$retryAction">Reintentar</button>
+                              <button class="secondary" onclick="window.location.href='https://api.ipify.org/?format=text'">Probar IP (ipify)</button>
+                              <button class="secondary" onclick="window.location.href='https://whoer.net'">Probar whoer.net</button>
+                            </div>
+                          </div>
+                        </body>
+                        </html>
+                    """.trimIndent()
+                    val encoded = URLEncoder.encode(html, "UTF-8").replace("+", "%20")
+                    return "data:text/html;charset=utf-8,$encoded"
                 }
-                val html = """
-                    <!DOCTYPE html>
-                    <html lang="es">
-                    <head>
-                    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                    <meta charset="utf-8">
-                    <style>
-                      body { background:#17171A; color:#E8EAED; font-family:sans-serif; padding:28px 20px; margin:0; }
-                      .card { background:#202124; border:1px solid #3C4043; border-radius:16px; padding:20px; }
-                      h2 { color:#F28B82; font-size:18px; margin:0 0 10px 0; }
-                      p { color:#BDC1C6; font-size:14px; line-height:1.5; margin:8px 0; }
-                      .meta { background:#17171A; border:1px solid #3C4043; border-radius:10px; padding:10px 12px; margin:14px 0; font-size:12px; color:#8AB4F8; word-break:break-all; }
-                      .actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
-                      button { background:#8AB4F8; color:#0B192C; border:none; border-radius:10px; padding:11px 16px; font-weight:600; font-size:13px; }
-                      button.secondary { background:#303134; color:#E8EAED; border:1px solid #4A4D51; }
-                    </style>
-                    </head>
-                    <body>
-                      <div class="card">
-                        <h2>$safeHeadline</h2>
-                        <p>$safeExplanation</p>
-                        <div class="meta">Ruta: $safeProxy<br>URL: $safeUri<br>Código: ${error.code}</div>
-                        <div class="actions">
-                          <button onclick="$retryAction">Reintentar</button>
-                          <button class="secondary" onclick="window.location.href='https://api.ipify.org/?format=text'">Probar IP (ipify)</button>
-                          <button class="secondary" onclick="window.location.href='https://whoer.net'">Probar whoer.net</button>
-                        </div>
-                      </div>
-                    </body>
-                    </html>
-                """.trimIndent()
-                val encoded = URLEncoder.encode(html, "UTF-8").replace("+", "%20")
-                return GeckoResult.fromValue("data:text/html;charset=utf-8,$encoded")
+
+                if (hasProxy && error.code == WebRequestError.ERROR_UNKNOWN && !uri.isNullOrBlank()) {
+                    val result = GeckoResult<String>()
+                    diagScope.launch {
+                        val diag = withTimeoutOrNull(5000L) {
+                            ProxyTester.diagnoseTarget(cfg!!, uri)
+                        }.orEmpty()
+                        val dataUri = buildErrorDataUri(diag)
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            result.complete(dataUri)
+                        }
+                    }
+                    return result
+                }
+
+                return GeckoResult.fromValue(buildErrorDataUri(""))
             }
         }
 
@@ -764,6 +796,7 @@ class GeckoEngineManager(
             .replace("\"", "&quot;")
             .replace("'", "&#39;")
 
+    private val diagScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val canGoBackMap = HashMap<String, Boolean>()
     private val canGoForwardMap = HashMap<String, Boolean>()
 }

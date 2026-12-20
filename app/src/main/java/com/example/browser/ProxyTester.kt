@@ -26,8 +26,6 @@ object ProxyTester {
     private const val READ_TIMEOUT_MS = 6000
     private const val IP_CHECK_HOST = "api.ipify.org"
     private const val IP_CHECK_TARGET = "api.ipify.org:443"
-    private const val DDG_TARGET = "duckduckgo.com:443"
-    private const val WWW_DDG_TARGET = "www.duckduckgo.com:443"
     private const val USER_AGENT =
         "Mozilla/5.0 (Android 14; Mobile; rv:143.0) Gecko/143.0 Firefox/143.0"
     private const val CHROME_UA =
@@ -90,78 +88,11 @@ object ProxyTester {
 
         if (ipifyRes.code == 200) {
             // Neutral target works — compare DuckDuckGo variants to pinpoint why only DDG fails
-            val ddgRes = runCatching {
-                sendProxyRequest(
-                    config = config,
-                    useTls = useTls,
-                    target = DDG_TARGET,
-                    useMinimalHeaders = false,
-                    plainHttpGet = false
-                )
-            }.getOrNull()
-
-            if (ddgRes != null && ddgRes.code != 200) {
-                val findings = mutableListOf<String>()
-                findings.add("DDG Firefox=${ddgRes.code ?: ddgRes.statusLine}")
-
-                val chromeRes = runCatching {
-                    sendProxyRequest(
-                        config = config,
-                        useTls = useTls,
-                        target = DDG_TARGET,
-                        useMinimalHeaders = false,
-                        plainHttpGet = false,
-                        customUserAgent = CHROME_UA
-                    )
-                }.getOrNull()
-                if (chromeRes != null) {
-                    findings.add("Chrome=${chromeRes.code ?: chromeRes.statusLine}")
-                }
-
-                val minRes = runCatching {
-                    sendProxyRequest(
-                        config = config,
-                        useTls = useTls,
-                        target = DDG_TARGET,
-                        useMinimalHeaders = true,
-                        plainHttpGet = false
-                    )
-                }.getOrNull()
-                if (minRes != null) {
-                    findings.add("SinUA=${minRes.code ?: minRes.statusLine}")
-                }
-
-                val wwwRes = runCatching {
-                    sendProxyRequest(
-                        config = config,
-                        useTls = useTls,
-                        target = WWW_DDG_TARGET,
-                        useMinimalHeaders = false,
-                        plainHttpGet = false
-                    )
-                }.getOrNull()
-                if (wwwRes != null) {
-                    findings.add("www=${wwwRes.code ?: wwwRes.statusLine}")
-                }
-
-                val http10Res = runCatching {
-                    sendProxyRequest(
-                        config = config,
-                        useTls = useTls,
-                        target = DDG_TARGET,
-                        useMinimalHeaders = true,
-                        plainHttpGet = false,
-                        httpVersion = "HTTP/1.0"
-                    )
-                }.getOrNull()
-                if (http10Res != null) {
-                    findings.add("HTTP/1.0=${http10Res.code ?: http10Res.statusLine}")
-                }
-
-                val detailPart = if (ddgRes.detail.isNotBlank()) " | Detalle: ${ddgRes.detail}" else ""
+            val ddgDiag = buildTargetDiagnosis(config, useTls, "duckduckgo.com", 443)
+            if (ddgDiag != null) {
                 return ProxyTestResult(
                     true,
-                    "Proxy OK (${latency} ms) · ${findings.joinToString(", ")}$detailPart"
+                    "Proxy OK (${latency} ms) · $ddgDiag"
                 )
             }
             return ProxyTestResult(true, "Proxy ${config.type.displayName} conectado OK (${latency} ms).")
@@ -222,6 +153,103 @@ object ProxyTester {
                 "Respuesta: ${ipifyRes.statusLine}$ipPart$serverPart"
             )
         }
+    }
+
+    suspend fun diagnoseTarget(config: ProxyConfig, uri: String): String = withContext(Dispatchers.IO) {
+        if (!config.isConfigured || config.type == ProxyType.SOCKS5) return@withContext ""
+        val parsed = runCatching { java.net.URI(uri) }.getOrNull() ?: return@withContext ""
+        val host = parsed.host?.takeIf { it.isNotBlank() } ?: return@withContext ""
+        val port = if (parsed.port > 0) parsed.port else if (parsed.scheme.equals("http", true)) 80 else 443
+        val useTls = config.type == ProxyType.HTTPS
+        buildTargetDiagnosis(config, useTls, host, port) ?: ""
+    }
+
+    private fun buildTargetDiagnosis(
+        config: ProxyConfig,
+        useTls: Boolean,
+        host: String,
+        port: Int
+    ): String? {
+        val target = "$host:$port"
+        val baseRes = runCatching {
+            sendProxyRequest(
+                config = config,
+                useTls = useTls,
+                target = target,
+                useMinimalHeaders = false,
+                plainHttpGet = false
+            )
+        }.getOrNull() ?: return null
+
+        if (baseRes.code == 200) return null
+
+        val findings = mutableListOf<String>()
+        findings.add("Firefox=${baseRes.code ?: baseRes.statusLine.ifBlank { "sin respuesta" }}")
+
+        runCatching {
+            sendProxyRequest(
+                config = config,
+                useTls = useTls,
+                target = target,
+                useMinimalHeaders = false,
+                plainHttpGet = false,
+                customUserAgent = CHROME_UA
+            )
+        }.getOrNull()?.let { findings.add("Chrome=${it.code ?: it.statusLine}") }
+
+        runCatching {
+            sendProxyRequest(
+                config = config,
+                useTls = useTls,
+                target = target,
+                useMinimalHeaders = true,
+                plainHttpGet = false
+            )
+        }.getOrNull()?.let { findings.add("SinUA=${it.code ?: it.statusLine}") }
+
+        runCatching {
+            sendProxyRequest(
+                config = config,
+                useTls = useTls,
+                target = target,
+                useMinimalHeaders = true,
+                plainHttpGet = false,
+                httpVersion = "HTTP/1.0"
+            )
+        }.getOrNull()?.let { findings.add("HTTP/1.0=${it.code ?: it.statusLine}") }
+
+        if (!host.startsWith("www.", ignoreCase = true)) {
+            runCatching {
+                sendProxyRequest(
+                    config = config,
+                    useTls = useTls,
+                    target = "www.$host:$port",
+                    useMinimalHeaders = false,
+                    plainHttpGet = false
+                )
+            }.getOrNull()?.let { findings.add("www=${it.code ?: it.statusLine}") }
+        }
+
+        val ipv4 = runCatching {
+            java.net.InetAddress.getAllByName(host)
+                .firstOrNull { it is java.net.Inet4Address }
+                ?.hostAddress
+        }.getOrNull()
+        if (!ipv4.isNullOrBlank()) {
+            runCatching {
+                sendProxyRequest(
+                    config = config,
+                    useTls = useTls,
+                    target = "$ipv4:$port",
+                    useMinimalHeaders = false,
+                    plainHttpGet = false
+                )
+            }.getOrNull()?.let { findings.add("IPv4($ipv4)=${it.code ?: it.statusLine}") }
+        }
+
+        val statusPart = if (baseRes.statusLine.isNotBlank()) "Respuesta: ${baseRes.statusLine} | " else ""
+        val detailPart = if (baseRes.detail.isNotBlank()) " | Detalle: ${baseRes.detail}" else ""
+        return "${statusPart}${findings.joinToString(", ")}$detailPart"
     }
 
     private fun sendProxyRequest(

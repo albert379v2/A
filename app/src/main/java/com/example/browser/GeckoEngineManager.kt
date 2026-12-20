@@ -583,7 +583,9 @@ class GeckoEngineManager(
                       h2 { color:#F28B82; font-size:18px; margin:0 0 10px 0; }
                       p { color:#BDC1C6; font-size:14px; line-height:1.5; margin:8px 0; }
                       .meta { background:#17171A; border:1px solid #3C4043; border-radius:10px; padding:10px 12px; margin:14px 0; font-size:12px; color:#8AB4F8; word-break:break-all; }
-                      button { background:#8AB4F8; color:#0B192C; border:none; border-radius:10px; padding:12px 18px; font-weight:600; font-size:14px; margin-top:8px; }
+                      .actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+                      button { background:#8AB4F8; color:#0B192C; border:none; border-radius:10px; padding:11px 16px; font-weight:600; font-size:13px; }
+                      button.secondary { background:#303134; color:#E8EAED; border:1px solid #4A4D51; }
                     </style>
                     </head>
                     <body>
@@ -591,7 +593,11 @@ class GeckoEngineManager(
                         <h2>$safeHeadline</h2>
                         <p>$safeExplanation</p>
                         <div class="meta">Ruta: $safeProxy<br>URL: $safeUri<br>Código: ${error.code}</div>
-                        <button onclick="$retryAction">Reintentar</button>
+                        <div class="actions">
+                          <button onclick="$retryAction">Reintentar</button>
+                          <button class="secondary" onclick="window.location.href='https://api.ipify.org/?format=text'">Probar IP (ipify)</button>
+                          <button class="secondary" onclick="window.location.href='https://whoer.net'">Probar whoer.net</button>
+                        </div>
                       </div>
                     </body>
                     </html>
@@ -734,6 +740,14 @@ class GeckoEngineManager(
             WebRequestError.ERROR_UNKNOWN_HOST ->
                 "No se encontró el sitio web" to
                     "No se pudo resolver el dominio solicitado."
+            WebRequestError.ERROR_UNKNOWN ->
+                if (hasProxy) {
+                    "El proxy rechazó la conexión" to
+                        "El servidor proxy devolvió un rechazo (por ejemplo HTTP 403 por IP fuera de whitelist, credenciales faltantes o plan inactivo). Pulsa \"Probar proxy\" en Editar perfil para ver el detalle."
+                } else {
+                    "No se pudo cargar la página" to
+                        "Comprueba la dirección web y tu conexión a internet."
+                }
             else ->
                 "No se pudo cargar la página" to if (hasProxy) {
                     "Hubo un fallo al conectar a través del proxy configurado. Usa \"Probar proxy\" en Editar perfil para diagnosticarlo."

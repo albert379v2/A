@@ -24,7 +24,21 @@ data class ProxyTestResult(
 object ProxyTester {
     private const val CONNECT_TIMEOUT_MS = 6000
     private const val READ_TIMEOUT_MS = 6000
-    private const val TEST_TARGET = "duckduckgo.com:443"
+    private const val IP_CHECK_HOST = "api.ipify.org"
+    private const val IP_CHECK_TARGET = "api.ipify.org:443"
+    private const val DDG_TARGET = "duckduckgo.com:443"
+    private const val WWW_DDG_TARGET = "www.duckduckgo.com:443"
+    private const val USER_AGENT =
+        "Mozilla/5.0 (Android 14; Mobile; rv:143.0) Gecko/143.0 Firefox/143.0"
+    private const val CHROME_UA =
+        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+    private data class HttpAttemptResult(
+        val statusLine: String,
+        val code: Int?,
+        val detail: String,
+        val body: String
+    )
 
     suspend fun test(config: ProxyConfig): ProxyTestResult = withContext(Dispatchers.IO) {
         if (!config.isConfigured) {
@@ -57,6 +71,168 @@ object ProxyTester {
         useTls: Boolean,
         startMs: Long
     ): ProxyTestResult {
+        // 1. Test a neutral target first (api.ipify.org:443)
+        val ipifyRes = sendProxyRequest(
+            config = config,
+            useTls = useTls,
+            target = IP_CHECK_TARGET,
+            useMinimalHeaders = false,
+            plainHttpGet = false
+        )
+        val latency = System.currentTimeMillis() - startMs
+
+        if (ipifyRes.statusLine.isEmpty()) {
+            return ProxyTestResult(
+                false,
+                "El proxy cerró la conexión sin responder (${latency} ms). Verifica si es SOCKS5 o HTTPS."
+            )
+        }
+
+        if (ipifyRes.code == 200) {
+            // Neutral target works — compare DuckDuckGo variants to pinpoint why only DDG fails
+            val ddgRes = runCatching {
+                sendProxyRequest(
+                    config = config,
+                    useTls = useTls,
+                    target = DDG_TARGET,
+                    useMinimalHeaders = false,
+                    plainHttpGet = false
+                )
+            }.getOrNull()
+
+            if (ddgRes != null && ddgRes.code != 200) {
+                val findings = mutableListOf<String>()
+                findings.add("DDG Firefox=${ddgRes.code ?: ddgRes.statusLine}")
+
+                val chromeRes = runCatching {
+                    sendProxyRequest(
+                        config = config,
+                        useTls = useTls,
+                        target = DDG_TARGET,
+                        useMinimalHeaders = false,
+                        plainHttpGet = false,
+                        customUserAgent = CHROME_UA
+                    )
+                }.getOrNull()
+                if (chromeRes != null) {
+                    findings.add("Chrome=${chromeRes.code ?: chromeRes.statusLine}")
+                }
+
+                val minRes = runCatching {
+                    sendProxyRequest(
+                        config = config,
+                        useTls = useTls,
+                        target = DDG_TARGET,
+                        useMinimalHeaders = true,
+                        plainHttpGet = false
+                    )
+                }.getOrNull()
+                if (minRes != null) {
+                    findings.add("SinUA=${minRes.code ?: minRes.statusLine}")
+                }
+
+                val wwwRes = runCatching {
+                    sendProxyRequest(
+                        config = config,
+                        useTls = useTls,
+                        target = WWW_DDG_TARGET,
+                        useMinimalHeaders = false,
+                        plainHttpGet = false
+                    )
+                }.getOrNull()
+                if (wwwRes != null) {
+                    findings.add("www=${wwwRes.code ?: wwwRes.statusLine}")
+                }
+
+                val http10Res = runCatching {
+                    sendProxyRequest(
+                        config = config,
+                        useTls = useTls,
+                        target = DDG_TARGET,
+                        useMinimalHeaders = true,
+                        plainHttpGet = false,
+                        httpVersion = "HTTP/1.0"
+                    )
+                }.getOrNull()
+                if (http10Res != null) {
+                    findings.add("HTTP/1.0=${http10Res.code ?: http10Res.statusLine}")
+                }
+
+                val detailPart = if (ddgRes.detail.isNotBlank()) " | Detalle: ${ddgRes.detail}" else ""
+                return ProxyTestResult(
+                    true,
+                    "Proxy OK (${latency} ms) · ${findings.joinToString(", ")}$detailPart"
+                )
+            }
+            return ProxyTestResult(true, "Proxy ${config.type.displayName} conectado OK (${latency} ms).")
+        }
+
+        // 2. If 403, try minimal CONNECT headers (some proxies reject Proxy-Connection or User-Agent)
+        if (ipifyRes.code == 403) {
+            val minimalRes = runCatching {
+                sendProxyRequest(
+                    config = config,
+                    useTls = useTls,
+                    target = IP_CHECK_TARGET,
+                    useMinimalHeaders = true,
+                    plainHttpGet = false
+                )
+            }.getOrNull()
+            if (minimalRes != null && minimalRes.code == 200) {
+                return ProxyTestResult(
+                    true,
+                    "Proxy conectado con cabeceras mínimas (${latency} ms)."
+                )
+            }
+
+            // 3. Test plain HTTP GET through proxy to check if only HTTPS CONNECT is blocked
+            val plainRes = runCatching {
+                sendProxyRequest(
+                    config = config,
+                    useTls = useTls,
+                    target = IP_CHECK_TARGET,
+                    useMinimalHeaders = false,
+                    plainHttpGet = true
+                )
+            }.getOrNull()
+            if (plainRes != null && plainRes.code == 200) {
+                val exitIp = plainRes.body.trim().take(45)
+                val ipInfo = if (exitIp.isNotBlank()) " (IP proxy: $exitIp)" else ""
+                return ProxyTestResult(
+                    false,
+                    "El proxy responde en HTTP plano$ipInfo, pero bloquea túneles HTTPS (CONNECT → 403)."
+                )
+            }
+        }
+
+        val myPublicIp = fetchDirectPublicIp()
+        val ipPart = if (myPublicIp.isNotBlank()) " | Tu IP actual: $myPublicIp" else ""
+        val serverPart = if (ipifyRes.detail.isNotBlank()) " | Servidor: ${ipifyRes.detail}" else ""
+        return when (ipifyRes.code) {
+            407 -> ProxyTestResult(
+                false,
+                "Error 407 (${ipifyRes.statusLine})$ipPart$serverPart"
+            )
+            403 -> ProxyTestResult(
+                false,
+                "Error 403 (${ipifyRes.statusLine})$ipPart$serverPart"
+            )
+            else -> ProxyTestResult(
+                false,
+                "Respuesta: ${ipifyRes.statusLine}$ipPart$serverPart"
+            )
+        }
+    }
+
+    private fun sendProxyRequest(
+        config: ProxyConfig,
+        useTls: Boolean,
+        target: String,
+        useMinimalHeaders: Boolean,
+        plainHttpGet: Boolean,
+        customUserAgent: String = USER_AGENT,
+        httpVersion: String = "HTTP/1.1"
+    ): HttpAttemptResult {
         val rawSocket = Socket()
         rawSocket.connect(InetSocketAddress(config.host, config.port), CONNECT_TIMEOUT_MS)
         rawSocket.soTimeout = READ_TIMEOUT_MS
@@ -70,9 +246,19 @@ object ProxyTester {
 
         socket.use { s ->
             val req = StringBuilder().apply {
-                append("CONNECT $TEST_TARGET HTTP/1.1\r\n")
-                append("Host: $TEST_TARGET\r\n")
-                append("Proxy-Connection: keep-alive\r\n")
+                if (plainHttpGet) {
+                    append("GET http://$IP_CHECK_HOST/?format=text $httpVersion\r\n")
+                    append("Host: $IP_CHECK_HOST\r\n")
+                    append("User-Agent: $customUserAgent\r\n")
+                    append("Connection: close\r\n")
+                } else {
+                    append("CONNECT $target $httpVersion\r\n")
+                    append("Host: $target\r\n")
+                    if (!useMinimalHeaders) {
+                        append("User-Agent: $customUserAgent\r\n")
+                        append("Proxy-Connection: keep-alive\r\n")
+                    }
+                }
                 config.toBasicAuthHeader()?.let { auth ->
                     append("Proxy-Authorization: $auth\r\n")
                 }
@@ -85,28 +271,113 @@ object ProxyTester {
 
             val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.ISO_8859_1))
             val statusLine = reader.readLine()?.trim().orEmpty()
-            val latency = System.currentTimeMillis() - startMs
-
-            if (statusLine.isEmpty()) {
-                return ProxyTestResult(
-                    false,
-                    "El proxy cerró la conexión sin responder (${latency} ms). Verifica si es SOCKS5 o HTTPS."
-                )
-            }
-
             val code = statusLine.split(' ').getOrNull(1)?.toIntOrNull()
-            return when (code) {
-                200 -> ProxyTestResult(true, "Proxy ${config.type.displayName} conectado OK (${latency} ms).")
-                407 -> ProxyTestResult(
-                    false,
-                    "Error 407: usuario o contraseña incorrectos (o requiere autenticación)."
-                )
-                403 -> ProxyTestResult(
-                    false,
-                    "Error 403: el proxy rechazó la conexión (revisa whitelist de IP o permisos)."
-                )
-                else -> ProxyTestResult(false, "Respuesta inesperada del proxy: $statusLine")
+            if (code == 200 && !plainHttpGet) {
+                return HttpAttemptResult(statusLine, code, "", "")
             }
+
+            s.soTimeout = 1500
+            val (detail, body) = readProxyErrorDetail(reader)
+            return HttpAttemptResult(statusLine, code, detail, body)
+        }
+    }
+
+    private fun readProxyErrorDetail(reader: BufferedReader): Pair<String, String> {
+        return try {
+            var contentLength = -1
+            var isChunked = false
+            val notableHeaders = mutableListOf<String>()
+            while (true) {
+                val line = reader.readLine() ?: break
+                if (line.isEmpty()) break
+                val colon = line.indexOf(':')
+                if (colon > 0) {
+                    val name = line.substring(0, colon).trim().lowercase()
+                    val value = line.substring(colon + 1).trim()
+                    when (name) {
+                        "content-length" -> contentLength = value.toIntOrNull() ?: -1
+                        "transfer-encoding" -> if (value.contains("chunked", ignoreCase = true)) {
+                            isChunked = true
+                        }
+                        "x-squid-error", "proxy-authenticate", "server", "x-proxy-error", "www-authenticate" -> {
+                            if (notableHeaders.size < 2 && value.isNotBlank()) {
+                                notableHeaders.add("${line.substring(0, colon).trim()}: ${value.take(60)}")
+                            }
+                        }
+                    }
+                }
+            }
+
+            val rawBody = when {
+                contentLength > 0 -> {
+                    val toRead = minOf(contentLength, 400)
+                    val buf = CharArray(toRead)
+                    var readTotal = 0
+                    while (readTotal < toRead) {
+                        val n = reader.read(buf, readTotal, toRead - readTotal)
+                        if (n <= 0) break
+                        readTotal += n
+                    }
+                    String(buf, 0, readTotal)
+                }
+                isChunked -> {
+                    val sizeLine = reader.readLine()?.trim()?.substringBefore(';') ?: ""
+                    val chunkSize = sizeLine.toIntOrNull(16) ?: 0
+                    if (chunkSize > 0) {
+                        val toRead = minOf(chunkSize, 400)
+                        val buf = CharArray(toRead)
+                        var readTotal = 0
+                        while (readTotal < toRead) {
+                            val n = reader.read(buf, readTotal, toRead - readTotal)
+                            if (n <= 0) break
+                            readTotal += n
+                        }
+                        String(buf, 0, readTotal)
+                    } else {
+                        ""
+                    }
+                }
+                else -> {
+                    if (reader.ready()) {
+                        val buf = CharArray(300)
+                        val n = reader.read(buf, 0, buf.size)
+                        if (n > 0) String(buf, 0, n) else ""
+                    } else {
+                        ""
+                    }
+                }
+            }
+
+            val cleanBody = rawBody
+                .replace(Regex("<style[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("<[^>]*>"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .take(140)
+
+            val detail = when {
+                cleanBody.isNotBlank() && notableHeaders.isNotEmpty() ->
+                    "$cleanBody (${notableHeaders.joinToString("; ")})"
+                cleanBody.isNotBlank() -> cleanBody
+                notableHeaders.isNotEmpty() -> notableHeaders.joinToString("; ")
+                else -> ""
+            }
+            detail to cleanBody
+        } catch (_: Exception) {
+            "" to ""
+        }
+    }
+
+    private fun fetchDirectPublicIp(): String {
+        return try {
+            val conn = (java.net.URL("https://$IP_CHECK_HOST/?format=text").openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 2500
+                readTimeout = 2500
+                requestMethod = "GET"
+            }
+            conn.inputStream.bufferedReader().use { it.readLine()?.trim().orEmpty() }.take(45)
+        } catch (_: Exception) {
+            ""
         }
     }
 

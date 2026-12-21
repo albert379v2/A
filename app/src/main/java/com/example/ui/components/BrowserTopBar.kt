@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DropdownMenu
@@ -98,6 +99,7 @@ fun BrowserTopBar(
     onOpenTabGrid: () -> Unit,
     onNewIsolatedTab: () -> Unit,
     onConfigureProxy: () -> Unit,
+    onCheckSessionHealth: () -> Unit,
     onRenameTab: () -> Unit,
     onClearTabData: () -> Unit,
     onToggleDesktopSite: () -> Unit,
@@ -316,6 +318,10 @@ fun BrowserTopBar(
                                 menuExpanded = false
                                 onConfigureProxy()
                             },
+                            onCheckSessionHealth = {
+                                menuExpanded = false
+                                onCheckSessionHealth()
+                            },
                             onRenameTab = {
                                 menuExpanded = false
                                 onRenameTab()
@@ -370,6 +376,7 @@ private fun ChromeOverflowMenu(
     onReloadOrStop: () -> Unit,
     onNewIsolatedTab: () -> Unit,
     onConfigureProxy: () -> Unit,
+    onCheckSessionHealth: () -> Unit,
     onRenameTab: () -> Unit,
     onClearTabData: () -> Unit,
     onToggleDesktopSite: () -> Unit,
@@ -491,6 +498,24 @@ private fun ChromeOverflowMenu(
             },
             onClick = onConfigureProxy,
             modifier = Modifier.testTag("menu_config_proxy")
+        )
+
+        DropdownMenuItem(
+            text = {
+                Text(
+                    text = stringResource(R.string.menu_session_health),
+                    color = SlateTextPrimary
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.VerifiedUser,
+                    contentDescription = null,
+                    tint = CyberTeal
+                )
+            },
+            onClick = onCheckSessionHealth,
+            modifier = Modifier.testTag("menu_session_health")
         )
 
         DropdownMenuItem(

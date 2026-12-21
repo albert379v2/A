@@ -21,12 +21,15 @@ data class TabProfileEntity(
     val devicePreset: String = DevicePreset.NATIVE.name,
     val customUserAgent: String = "",
     val localeCode: String = ProfileLocale.ES_ES.code,
+    val timezoneOverride: String = "",
     val antiFingerprint: Boolean = true,
     val blockWebRtc: Boolean = true,
     val fingerprintSeed: Int = 424242,
     val isOpen: Boolean = true,
     val sortOrder: Int = 0,
-    val lastAccessedAt: Long = System.currentTimeMillis()
+    val lastAccessedAt: Long = System.currentTimeMillis(),
+    val cachedHealthJson: String = "",
+    val cachedHealthAt: Long = 0L
 ) {
     fun toProxyConfig(): ProxyConfig = ProxyConfig(
         type = ProxyType.fromString(proxyType),

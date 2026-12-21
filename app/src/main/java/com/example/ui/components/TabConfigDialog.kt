@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -93,14 +94,16 @@ import kotlin.random.Random
 fun TabConfigDialog(
     tab: TabProfileEntity,
     onDismiss: () -> Unit,
-    onSave: (NewTabProfileConfig) -> Unit
+    onSave: (NewTabProfileConfig) -> Unit,
+    onAnalyzeSession: ((TabProfileEntity) -> Unit)? = null
 ) {
     val initialProxy = tab.toProxyConfig()
     var label by remember(tab.id) { mutableStateOf(tab.label) }
     var isIncognito by remember(tab.id) { mutableStateOf(tab.isIncognito) }
     var devicePreset by remember(tab.id) { mutableStateOf(tab.toDevicePreset()) }
     var customUa by remember(tab.id) { mutableStateOf(tab.customUserAgent) }
-    var locale by remember(tab.id) { mutableStateOf(tab.toProfileLocale()) }
+    var locale by remember(tab.id, tab.localeCode) { mutableStateOf(tab.toProfileLocale()) }
+    var timezoneOverride by remember(tab.id, tab.timezoneOverride) { mutableStateOf(tab.timezoneOverride) }
     var antiFingerprint by remember(tab.id) { mutableStateOf(tab.antiFingerprint) }
     var blockWebRtc by remember(tab.id) { mutableStateOf(tab.blockWebRtc) }
     var fingerprintSeed by remember(tab.id) { mutableIntStateOf(tab.fingerprintSeed) }
@@ -355,6 +358,24 @@ fun TabConfigDialog(
                     }
                 }
 
+                if (timezoneOverride.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Zona horaria alineada: $timezoneOverride",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CyberTeal,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { timezoneOverride = "" }) {
+                            Text("Usar sistema", style = MaterialTheme.typography.labelSmall, color = SlateTextSecondary)
+                        }
+                    }
+                }
+
                 HorizontalDivider(color = HairlineBorder.copy(alpha = 0.7f))
 
                 // Per-Tab Proxy
@@ -569,6 +590,57 @@ fun TabConfigDialog(
                     }
                 }
 
+                if (onAnalyzeSession != null) {
+                    OutlinedButton(
+                        onClick = {
+                            val candidateProxy = if (proxyType == ProxyType.DIRECT) {
+                                ProxyConfig()
+                            } else {
+                                ProxyConfig.parseInput(
+                                    selectedType = proxyType,
+                                    rawHost = host,
+                                    rawPortText = portText,
+                                    rawUsername = username,
+                                    rawPassword = password
+                                ).getOrElse { err ->
+                                    validationError = err.message ?: "Proxy inválido."
+                                    return@OutlinedButton
+                                }
+                            }
+                            val candidate = tab.copy(
+                                label = label.trim().ifEmpty { tab.label },
+                                isIncognito = isIncognito,
+                                devicePreset = devicePreset.name,
+                                customUserAgent = customUa.trim(),
+                                localeCode = locale.code,
+                                timezoneOverride = timezoneOverride.trim(),
+                                antiFingerprint = antiFingerprint,
+                                blockWebRtc = blockWebRtc,
+                                fingerprintSeed = fingerprintSeed,
+                                proxyType = candidateProxy.type.name,
+                                proxyHost = candidateProxy.host,
+                                proxyPort = candidateProxy.port,
+                                proxyUsername = candidateProxy.username,
+                                proxyPassword = candidateProxy.password
+                            )
+                            onAnalyzeSession(candidate)
+                        },
+                        border = BorderStroke(1.dp, CyberTeal.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("edit_analyze_session_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VerifiedUser,
+                            contentDescription = null,
+                            tint = CyberTeal,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Analizar sesión (IP y navegador)", color = CyberTeal)
+                    }
+                }
+
                 validationError?.let { err ->
                     Text(
                         text = err,
@@ -603,6 +675,7 @@ fun TabConfigDialog(
                             devicePreset = devicePreset,
                             customUserAgent = customUa,
                             locale = locale,
+                            timezoneOverride = timezoneOverride,
                             antiFingerprint = antiFingerprint,
                             blockWebRtc = blockWebRtc,
                             proxyConfig = finalProxy,

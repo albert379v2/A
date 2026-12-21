@@ -7,11 +7,12 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import com.example.data.ProxyConfig
 import com.example.data.TabProfileEntity
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
@@ -181,6 +182,7 @@ class GeckoEngineManager(
     )
 
     private val liveTabs = LinkedHashMap<String, LiveTabHolder>()
+    private val probeMutex = Mutex()
     private var containerLayout: FrameLayout? = null
     private var currentVisibleTabId: String? = null
     private var isGridVisible: Boolean = false
@@ -514,6 +516,124 @@ class GeckoEngineManager(
         containerLayout = null
     }
 
+    suspend fun runBackgroundCheckMyIp(
+        profile: TabProfileEntity,
+        activityContext: Context,
+        timeoutMs: Long = 34_000L
+    ): Result<CheckMyIpSnapshot> = probeMutex.withLock {
+        withContext(Dispatchers.Main) {
+            val probeContextId = "probe_${profile.id}_${System.currentTimeMillis()}"
+            val settingsBuilder = GeckoSessionSettings.Builder()
+                .usePrivateMode(true)
+                .contextId(probeContextId)
+                .useTrackingProtection(true)
+            val resolvedUa = profile.resolvedUserAgent()
+            if (resolvedUa.isNotBlank()) {
+                settingsBuilder.userAgentOverride(resolvedUa)
+            }
+
+            val probeSession = GeckoSession(settingsBuilder.build())
+            val probeView = GeckoView(activityContext).apply {
+                setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW)
+                alpha = 0f
+                isClickable = false
+                isFocusable = false
+                isFocusableInTouchMode = false
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                visibility = View.VISIBLE
+                setSession(probeSession)
+            }
+
+            var attachedContainer: FrameLayout? = null
+            try {
+                val result = withTimeoutOrNull(timeoutMs) {
+                    suspendCancellableCoroutine<Result<CheckMyIpSnapshot>> { cont ->
+                        probeSession.navigationDelegate = object : GeckoSession.NavigationDelegate {
+                            override fun onLoadError(
+                                session: GeckoSession,
+                                uri: String?,
+                                error: WebRequestError
+                            ): GeckoResult<String>? {
+                                val isMainTarget = uri.isNullOrBlank() ||
+                                    uri.contains("checkmyip.com", ignoreCase = true)
+                                if (isMainTarget && cont.isActive) {
+                                    val (headline, _) = describeLoadError(
+                                        error,
+                                        profile.toProxyConfig().isConfigured
+                                    )
+                                    cont.resume(
+                                        Result.failure(
+                                            IllegalStateException("$headline (código ${error.code})")
+                                        )
+                                    )
+                                }
+                                return null
+                            }
+                        }
+
+                        probeSession.contentDelegate = object : GeckoSession.ContentDelegate {
+                            override fun onCrash(session: GeckoSession) {
+                                if (cont.isActive) {
+                                    cont.resume(
+                                        Result.failure(IllegalStateException("La lectura en segundo plano se detuvo"))
+                                    )
+                                }
+                            }
+                        }
+
+                        val rt = runtime
+                        proxyBridge.registerProbeSession(
+                            session = probeSession,
+                            probeContextId = probeContextId,
+                            profile = profile
+                        ) { snapshot ->
+                            if (cont.isActive) {
+                                if (snapshot != null && snapshot.hasUsefulData) {
+                                    cont.resume(Result.success(snapshot))
+                                } else {
+                                    cont.resume(
+                                        Result.failure(
+                                            IllegalStateException("No se pudieron leer los datos de checkmyip.com")
+                                        )
+                                    )
+                                }
+                            }
+                        }
+
+                        probeSession.open(rt)
+                        probeSession.setActive(true)
+                        attachedContainer = containerLayout
+                        attachedContainer?.addView(
+                            probeView,
+                            0,
+                            FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        )
+
+                        proxyBridge.whenReady {
+                            if (cont.isActive) {
+                                probeSession.loadUri("https://checkmyip.com/es")
+                            }
+                        }
+                    }
+                }
+                result ?: Result.failure(
+                    IllegalStateException("checkmyip.com tardó demasiado en responder por esta conexión.")
+                )
+            } finally {
+                withContext(NonCancellable + Dispatchers.Main) {
+                    runCatching { proxyBridge.unregisterProbeSession(probeSession, probeContextId) }
+                    runCatching { attachedContainer?.removeView(probeView) }
+                    runCatching { probeView.releaseSession() }
+                    runCatching { probeSession.close() }
+                    runCatching { sharedRuntime?.storageController?.clearDataForSessionContext(probeContextId) }
+                }
+            }
+        }
+    }
+
     private fun normalizeInputToUrl(input: String): String {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return "https://duckduckgo.com"
@@ -584,75 +704,48 @@ class GeckoEngineManager(
                     "Directo"
                 }
                 val (headline, explanation) = describeLoadError(error, hasProxy)
-
-                fun buildErrorDataUri(diagText: String): String {
-                    val safeUri = escapeHtml(uri.orEmpty())
-                    val safeProxy = escapeHtml(proxyInfoText)
-                    val safeHeadline = escapeHtml(headline)
-                    val safeExplanation = escapeHtml(explanation)
-                    val safeDiag = escapeHtml(diagText)
-                    val diagBlock = if (safeDiag.isNotBlank()) {
-                        """<div class="diag"><b>Diagnóstico directo del proxy:</b><br>$safeDiag</div>"""
-                    } else {
-                        ""
-                    }
-                    val retryAction = if (!uri.isNullOrBlank()) {
-                        "window.location.href='${uri.replace("'", "\\'")}'"
-                    } else {
-                        "window.history.back()"
-                    }
-                    val html = """
-                        <!DOCTYPE html>
-                        <html lang="es">
-                        <head>
-                        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                        <meta charset="utf-8">
-                        <style>
-                          body { background:#17171A; color:#E8EAED; font-family:sans-serif; padding:28px 20px; margin:0; }
-                          .card { background:#202124; border:1px solid #3C4043; border-radius:16px; padding:20px; }
-                          h2 { color:#F28B82; font-size:18px; margin:0 0 10px 0; }
-                          p { color:#BDC1C6; font-size:14px; line-height:1.5; margin:8px 0; }
-                          .meta { background:#17171A; border:1px solid #3C4043; border-radius:10px; padding:10px 12px; margin:14px 0; font-size:12px; color:#8AB4F8; word-break:break-all; }
-                          .diag { background:#2B1F1E; border:1px solid #6B3B38; border-radius:10px; padding:10px 12px; margin:12px 0; font-size:12px; color:#F6C2BD; line-height:1.45; word-break:break-word; }
-                          .actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
-                          button { background:#8AB4F8; color:#0B192C; border:none; border-radius:10px; padding:11px 16px; font-weight:600; font-size:13px; }
-                          button.secondary { background:#303134; color:#E8EAED; border:1px solid #4A4D51; }
-                        </style>
-                        </head>
-                        <body>
-                          <div class="card">
-                            <h2>$safeHeadline</h2>
-                            <p>$safeExplanation</p>
-                            <div class="meta">Ruta: $safeProxy<br>URL: $safeUri<br>Código: ${error.code} (cat: ${error.category})</div>
-                            $diagBlock
-                            <div class="actions">
-                              <button onclick="$retryAction">Reintentar</button>
-                              <button class="secondary" onclick="window.location.href='https://api.ipify.org/?format=text'">Probar IP (ipify)</button>
-                              <button class="secondary" onclick="window.location.href='https://whoer.net'">Probar whoer.net</button>
-                            </div>
-                          </div>
-                        </body>
-                        </html>
-                    """.trimIndent()
-                    val encoded = URLEncoder.encode(html, "UTF-8").replace("+", "%20")
-                    return "data:text/html;charset=utf-8,$encoded"
+                val safeUri = escapeHtml(uri.orEmpty())
+                val safeProxy = escapeHtml(proxyInfoText)
+                val safeHeadline = escapeHtml(headline)
+                val safeExplanation = escapeHtml(explanation)
+                val retryAction = if (!uri.isNullOrBlank()) {
+                    "window.location.href='${uri.replace("'", "\\'")}'"
+                } else {
+                    "window.history.back()"
                 }
-
-                if (hasProxy && error.code == WebRequestError.ERROR_UNKNOWN && !uri.isNullOrBlank()) {
-                    val result = GeckoResult<String>()
-                    diagScope.launch {
-                        val diag = withTimeoutOrNull(5000L) {
-                            ProxyTester.diagnoseTarget(cfg!!, uri)
-                        }.orEmpty()
-                        val dataUri = buildErrorDataUri(diag)
-                        android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            result.complete(dataUri)
-                        }
-                    }
-                    return result
-                }
-
-                return GeckoResult.fromValue(buildErrorDataUri(""))
+                val html = """
+                    <!DOCTYPE html>
+                    <html lang="es">
+                    <head>
+                    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+                    <meta charset="utf-8">
+                    <style>
+                      body { background:#17171A; color:#E8EAED; font-family:sans-serif; padding:28px 20px; margin:0; }
+                      .card { background:#202124; border:1px solid #3C4043; border-radius:16px; padding:20px; }
+                      h2 { color:#F28B82; font-size:18px; margin:0 0 10px 0; }
+                      p { color:#BDC1C6; font-size:14px; line-height:1.5; margin:8px 0; }
+                      .meta { background:#17171A; border:1px solid #3C4043; border-radius:10px; padding:10px 12px; margin:14px 0; font-size:12px; color:#8AB4F8; word-break:break-all; }
+                      .actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+                      button { background:#8AB4F8; color:#0B192C; border:none; border-radius:10px; padding:11px 16px; font-weight:600; font-size:13px; }
+                      button.secondary { background:#303134; color:#E8EAED; border:1px solid #4A4D51; }
+                    </style>
+                    </head>
+                    <body>
+                      <div class="card">
+                        <h2>$safeHeadline</h2>
+                        <p>$safeExplanation</p>
+                        <div class="meta">Ruta: $safeProxy<br>URL: $safeUri<br>Código: ${error.code}</div>
+                        <div class="actions">
+                          <button onclick="$retryAction">Reintentar</button>
+                          <button class="secondary" onclick="window.location.href='https://api.ipify.org/?format=text'">Probar IP (ipify)</button>
+                          <button class="secondary" onclick="window.location.href='https://whoer.net'">Probar whoer.net</button>
+                        </div>
+                      </div>
+                    </body>
+                    </html>
+                """.trimIndent()
+                val encoded = URLEncoder.encode(html, "UTF-8").replace("+", "%20")
+                return GeckoResult.fromValue("data:text/html;charset=utf-8,$encoded")
             }
         }
 
@@ -813,7 +906,6 @@ class GeckoEngineManager(
             .replace("\"", "&quot;")
             .replace("'", "&#39;")
 
-    private val diagScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val canGoBackMap = HashMap<String, Boolean>()
     private val canGoForwardMap = HashMap<String, Boolean>()
 }

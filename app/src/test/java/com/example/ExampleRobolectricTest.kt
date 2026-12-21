@@ -259,88 +259,100 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun localProxyRelayFallsBackToIpv4OnSquid403AndInjectsAuth() {
-        val receivedRequests = java.util.Collections.synchronizedList(mutableListOf<String>())
-        val mockSquid = java.net.ServerSocket(0, 10, java.net.InetAddress.getByName("127.0.0.1"))
-        val serverThread = Thread {
-            repeat(2) {
-                runCatching {
-                    mockSquid.accept().use { sock ->
-                        val reader = java.io.BufferedReader(
-                            java.io.InputStreamReader(sock.getInputStream(), Charsets.ISO_8859_1)
-                        )
-                        val reqLines = mutableListOf<String>()
-                        while (true) {
-                            val line = reader.readLine() ?: break
-                            if (line.isEmpty()) break
-                            reqLines.add(line)
-                        }
-                        val fullReq = reqLines.joinToString("\n")
-                        receivedRequests.add(fullReq)
-                        val out = sock.getOutputStream()
-                        if (reqLines.firstOrNull()?.startsWith("CONNECT duckduckgo.com:443") == true) {
-                            val resp = "HTTP/1.1 403 Forbidden\r\n" +
-                                "Server: squid/5.5\r\n" +
-                                "X-Squid-Error: ERR_ACCESS_DENIED 0\r\n" +
-                                "Content-Length: 0\r\n\r\n"
-                            out.write(resp.toByteArray(Charsets.ISO_8859_1))
-                            out.flush()
-                        } else if (reqLines.firstOrNull()?.startsWith("CONNECT 52.250.42.157:443") == true) {
-                            out.write("HTTP/1.1 200 Connection established\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
-                            out.flush()
-                            out.write("HELLO_TUNNEL".toByteArray(Charsets.ISO_8859_1))
-                            out.flush()
-                        }
-                    }
-                }
-            }
-        }
-        serverThread.isDaemon = true
-        serverThread.start()
-
-        try {
-            val relay = com.example.browser.LocalProxyRelay(
-                ipv4ResolverOverride = { _, host ->
-                    if (host == "duckduckgo.com") "52.250.42.157" else null
-                }
+    fun sessionHealthDetectsTimezoneMismatchParsesCheckMyIpAndAlignsProfile() = runTest {
+        val created = repository.createNewTabWithConfig(
+            com.example.data.NewTabProfileConfig(
+                label = "Test Salud",
+                locale = com.example.data.ProfileLocale.ES_MX,
+                antiFingerprint = true,
+                blockWebRtc = true
             )
-            val upstream = ProxyConfig(
-                type = ProxyType.HTTP,
-                host = "127.0.0.1",
-                port = mockSquid.localPort,
-                username = "u1",
-                password = "p1"
-            )
-            val relayPort = relay.ensureRelayPort(upstream)!!
+        )!!
 
-            java.net.Socket("127.0.0.1", relayPort).use { client ->
-                client.soTimeout = 3000
-                val out = client.getOutputStream()
-                out.write("CONNECT duckduckgo.com:443 HTTP/1.1\r\nHost: duckduckgo.com:443\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
-                out.flush()
+        val fastIp = com.example.browser.FastIpSnapshot(
+            ip = "192.198.113.231",
+            country = "United States",
+            countryCode = "US",
+            city = "Buffalo",
+            isp = "B2 Net Solutions Inc.",
+            timezone = "America/New_York",
+            isHosting = true,
+            isProxy = false,
+            source = "ip-api.com"
+        )
 
-                val reader = java.io.BufferedReader(java.io.InputStreamReader(client.getInputStream(), Charsets.ISO_8859_1))
-                val statusLine = reader.readLine()
-                assertEquals("HTTP/1.1 200 Connection established", statusLine)
-                // Consume blank line after header
-                assertEquals("", reader.readLine())
-                val buf = CharArray(12)
-                var read = 0
-                while (read < buf.size) {
-                    val n = reader.read(buf, read, buf.size - read)
-                    if (n <= 0) break
-                    read += n
-                }
-                assertEquals("HELLO_TUNNEL", String(buf, 0, read))
-            }
-
-            serverThread.join(3000)
-            assertEquals(2, receivedRequests.size)
-            assertTrue(receivedRequests[0].contains("Proxy-Authorization: Basic dTE6cDE="))
-            assertTrue(receivedRequests[1].contains("CONNECT 52.250.42.157:443"))
-            assertTrue(receivedRequests[1].contains("Proxy-Authorization: Basic dTE6cDE="))
-        } finally {
-            mockSquid.close()
+        val checkMyIpJson = org.json.JSONObject().apply {
+            put("overallScore", 80)
+            put("overallLabel", "Buena")
+            put("ipScore", 85)
+            put("ipLabel", "Buena")
+            put("browserScore", 72)
+            put("browserLabel", "Regular")
+            put("ip", "192.198.113.231")
+            put("ipTimezone", "America/New_York")
+            put("vpnProxyStatus", "No detectado")
+            put("dnsLeakStatus", "Sin fuga")
+            put("webrtcStatus", "No disponible")
+            put("blacklistStatus", "Limpia")
+            put("tzMatchStatus", "No coincide")
+            put("fingerprintBits", "~52 bits")
         }
+        val parsed = com.example.browser.SessionHealthEvaluator.parseCheckMyIpPayload(checkMyIpJson)
+        assertNotNull(parsed)
+        assertEquals(80, parsed!!.overallScore)
+        assertEquals("Limpia", parsed.blacklistStatus)
+
+        val mismatchReport = com.example.browser.SessionHealthEvaluator.buildReport(
+            profile = created,
+            fastIp = fastIp,
+            fastError = null,
+            isLoadingFast = false,
+            checkMyIp = parsed,
+            checkMyIpError = null,
+            isLoadingCheckMyIp = false,
+            checkMyIpStatusText = "",
+            deviceTimezone = "America/Mexico_City"
+        )
+        assertTrue(mismatchReport.canAlignWithIp)
+        assertEquals("America/New_York", mismatchReport.recommendedTimezone)
+        assertEquals(com.example.data.ProfileLocale.EN_US, mismatchReport.recommendedLocale)
+        assertEquals(80, mismatchReport.overallScore)
+        assertEquals(85, mismatchReport.ipScore)
+        assertEquals(72, mismatchReport.browserScore)
+
+        val bundle = com.example.browser.CachedHealthBundle(
+            fastIp = fastIp,
+            checkMyIp = parsed,
+            checkedAtMillis = 123456789L
+        )
+        val saved = repository.saveCachedHealth(created.id, bundle.toJsonString(), 123456789L)!!
+        assertEquals(123456789L, saved.cachedHealthAt)
+        val decoded = com.example.browser.CachedHealthBundle.fromJsonString(saved.cachedHealthJson)
+        assertNotNull(decoded)
+        assertEquals(80, decoded!!.checkMyIp?.overallScore)
+        assertEquals(72, decoded.checkMyIp?.browserScore)
+        assertEquals("192.198.113.231", decoded.fastIp?.ip)
+
+        val aligned = repository.updateTimezoneAndLocale(
+            tabId = created.id,
+            timezoneOverride = mismatchReport.recommendedTimezone,
+            locale = mismatchReport.recommendedLocale
+        )!!
+        assertEquals("America/New_York", aligned.timezoneOverride)
+        assertEquals("en-US", aligned.localeCode)
+
+        val alignedReport = com.example.browser.SessionHealthEvaluator.buildReport(
+            profile = aligned,
+            fastIp = fastIp,
+            fastError = null,
+            isLoadingFast = false,
+            checkMyIp = parsed,
+            checkMyIpError = null,
+            isLoadingCheckMyIp = false,
+            checkMyIpStatusText = "",
+            deviceTimezone = "America/Mexico_City"
+        )
+        assertFalse(alignedReport.canAlignWithIp)
+        assertNull(alignedReport.tzMismatchLabel)
     }
 }

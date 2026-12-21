@@ -167,6 +167,7 @@ data class NewTabProfileConfig(
     val devicePreset: DevicePreset = DevicePreset.POCO_F3,
     val customUserAgent: String = "",
     val locale: ProfileLocale = ProfileLocale.ES_ES,
+    val timezoneOverride: String = "",
     val antiFingerprint: Boolean = true,
     val blockWebRtc: Boolean = true,
     val proxyConfig: ProxyConfig = ProxyConfig(),

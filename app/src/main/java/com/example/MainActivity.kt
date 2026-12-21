@@ -40,6 +40,7 @@ import com.example.ui.components.BrowserTopBar
 import com.example.ui.components.CloseTabConfirmDialog
 import com.example.ui.components.NewTabSetupDialog
 import com.example.ui.components.RenameTabDialog
+import com.example.ui.components.SessionHealthDialog
 import com.example.ui.components.TabConfigDialog
 import com.example.ui.components.TabManagerGridScreen
 import com.example.ui.components.WebPromptDialogHost
@@ -143,6 +144,7 @@ private fun VaultBrowserRoot(
 ) {
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val sessionHealthReport by viewModel.sessionHealthReport.collectAsStateWithLifecycle()
     val activeTab = uiState.activeTab
     val activeLiveState = activeTab?.let { uiState.liveStates[it.id] } ?: TabLiveState()
 
@@ -163,6 +165,7 @@ private fun VaultBrowserRoot(
     // Handle system Back cleanly across modals, web prompts, find bar, tab grid, and browser history
     BackHandler(
         enabled = activeWebPrompt != null ||
+            sessionHealthReport != null ||
             uiState.editingTab != null ||
             uiState.renamingTab != null ||
             uiState.closingTabConfirmation != null ||
@@ -176,6 +179,7 @@ private fun VaultBrowserRoot(
                 activeWebPrompt.dismiss()
                 onWebPromptFinished(activeWebPrompt)
             }
+            sessionHealthReport != null -> viewModel.dismissSessionHealth()
             uiState.editingTab != null -> viewModel.dismissTabConfig()
             uiState.renamingTab != null -> viewModel.dismissRenameDialog()
             uiState.closingTabConfirmation != null -> viewModel.dismissCloseTabConfirmation()
@@ -244,6 +248,13 @@ private fun VaultBrowserRoot(
                 },
                 onConfigureProxy = {
                     activeTab?.let { viewModel.openTabConfig(it) }
+                },
+                onCheckSessionHealth = {
+                    activeTab?.let { tab ->
+                        viewModel.openSessionHealth(tab) { target ->
+                            engineManager.runBackgroundCheckMyIp(target, activity)
+                        }
+                    }
                 },
                 onRenameTab = {
                     activeTab?.let { viewModel.openRenameDialog(it) }
@@ -343,6 +354,9 @@ private fun VaultBrowserRoot(
                         viewModel.selectTab(tab.id)
                         engineManager.ensureTabSession(tab, activity, makeActive = true)
                         engineManager.setVisibleTab(tab.id, false)
+                        viewModel.ensureInitialHealthCheckIfNeeded(tab) { target ->
+                            engineManager.runBackgroundCheckMyIp(target, activity)
+                        }
                     },
                     onCreateNewTab = {
                         viewModel.requestNewTabSetup()
@@ -357,6 +371,9 @@ private fun VaultBrowserRoot(
                         viewModel.restoreArchivedProfile(archived.id) { restored ->
                             engineManager.ensureTabSession(restored, activity, makeActive = true)
                             engineManager.setVisibleTab(restored.id, false)
+                            viewModel.ensureInitialHealthCheckIfNeeded(restored) { target ->
+                                engineManager.runBackgroundCheckMyIp(target, activity)
+                            }
                         }
                     },
                     onEditArchived = { archived ->
@@ -388,6 +405,55 @@ private fun VaultBrowserRoot(
                     viewModel.saveFullTabConfiguration(tab.id, updatedConfig) { updated ->
                         engineManager.applyUpdatedProfile(updated, reloadPage = true)
                     }
+                },
+                onAnalyzeSession = { candidate ->
+                    viewModel.openSessionHealth(candidate) { target ->
+                        engineManager.runBackgroundCheckMyIp(target, activity)
+                    }
+                }
+            )
+        }
+
+        sessionHealthReport?.let { report ->
+            SessionHealthDialog(
+                report = report,
+                onDismiss = { viewModel.dismissSessionHealth() },
+                onRefresh = {
+                    val target = viewModel.getCurrentSessionHealthProfile() ?: return@SessionHealthDialog
+                    viewModel.startSessionHealthCheck(target) { p ->
+                        engineManager.runBackgroundCheckMyIp(p, activity)
+                    }
+                },
+                onAlignWithIp = { timezone, locale ->
+                    viewModel.alignSessionProfileWithIp(
+                        timezone = timezone,
+                        locale = locale,
+                        onUpdated = { updated ->
+                            engineManager.applyUpdatedProfile(updated, reloadPage = true)
+                        },
+                        runBackgroundCheck = { p ->
+                            engineManager.runBackgroundCheckMyIp(p, activity)
+                        }
+                    )
+                },
+                onOpenCheckMyIpInTab = {
+                    val target = viewModel.getCurrentSessionHealthProfile()
+                    viewModel.dismissSessionHealth()
+                    viewModel.dismissTabConfig()
+                    if (target != null) {
+                        if (target.isOpen) {
+                            viewModel.selectTab(target.id)
+                            engineManager.ensureTabSession(target, activity, makeActive = true)
+                            engineManager.setVisibleTab(target.id, false)
+                            engineManager.loadUrl(target.id, "https://checkmyip.com/es")
+                        } else {
+                            viewModel.restoreArchivedProfile(target.id) { restored ->
+                                engineManager.ensureTabSession(restored, activity, makeActive = true)
+                                engineManager.setVisibleTab(restored.id, false)
+                                engineManager.loadUrl(restored.id, "https://checkmyip.com/es")
+                            }
+                        }
+                    }
                 }
             )
         }
@@ -412,6 +478,9 @@ private fun VaultBrowserRoot(
                     viewModel.createNewTabWithConfig(config) { created ->
                         engineManager.ensureTabSession(created, activity, makeActive = true)
                         engineManager.setVisibleTab(created.id, false)
+                        viewModel.ensureInitialHealthCheckIfNeeded(created) { target ->
+                            engineManager.runBackgroundCheckMyIp(target, activity)
+                        }
                     }
                 }
             )

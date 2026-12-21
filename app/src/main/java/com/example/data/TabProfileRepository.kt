@@ -85,6 +85,7 @@ class TabProfileRepository(
             devicePreset = config.devicePreset.name,
             customUserAgent = config.customUserAgent.trim(),
             localeCode = config.locale.code,
+            timezoneOverride = config.timezoneOverride.trim(),
             antiFingerprint = config.antiFingerprint,
             blockWebRtc = config.blockWebRtc,
             fingerprintSeed = config.fingerprintSeed,
@@ -148,6 +149,7 @@ class TabProfileRepository(
             devicePreset = config.devicePreset.name,
             customUserAgent = config.customUserAgent.trim(),
             localeCode = config.locale.code,
+            timezoneOverride = config.timezoneOverride.trim(),
             antiFingerprint = config.antiFingerprint,
             blockWebRtc = config.blockWebRtc,
             fingerprintSeed = config.fingerprintSeed,
@@ -156,6 +158,37 @@ class TabProfileRepository(
         dao.upsert(updated)
         return updated
     }
+
+    suspend fun updateTimezoneAndLocale(
+        tabId: String,
+        timezoneOverride: String?,
+        locale: ProfileLocale?
+    ): TabProfileEntity? {
+        val current = dao.getProfileById(tabId) ?: return null
+        val updated = current.copy(
+            timezoneOverride = timezoneOverride?.trim() ?: current.timezoneOverride,
+            localeCode = locale?.code ?: current.localeCode,
+            lastAccessedAt = System.currentTimeMillis()
+        )
+        dao.upsert(updated)
+        return updated
+    }
+
+    suspend fun saveCachedHealth(
+        tabId: String,
+        healthJson: String,
+        checkedAtMillis: Long
+    ): TabProfileEntity? {
+        val current = dao.getProfileById(tabId) ?: return null
+        val updated = current.copy(
+            cachedHealthJson = healthJson,
+            cachedHealthAt = checkedAtMillis
+        )
+        dao.upsert(updated)
+        return updated
+    }
+
+    suspend fun getProfileById(tabId: String): TabProfileEntity? = dao.getProfileById(tabId)
 
     suspend fun closeTab(tabId: String, wipeData: Boolean): TabProfileEntity? {
         val profile = dao.getProfileById(tabId) ?: return null

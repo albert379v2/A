@@ -5,16 +5,25 @@ import android.graphics.Bitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
+import com.example.browser.CachedHealthBundle
+import com.example.browser.CheckMyIpSnapshot
+import com.example.browser.FastIpSnapshot
+import com.example.browser.IpQualityClient
+import com.example.browser.SessionHealthEvaluator
+import com.example.browser.SessionHealthReport
 import com.example.browser.TabLiveState
 import com.example.data.BrowserDatabase
 import com.example.data.NewTabProfileConfig
+import com.example.data.ProfileLocale
 import com.example.data.ProfileStorageManager
 import com.example.data.ProxyConfig
 import com.example.data.TabProfileEntity
 import com.example.data.TabProfileRepository
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -71,6 +80,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val findInPageFlow = MutableStateFlow(FindInPageState())
     private val statusMessageFlow = MutableStateFlow<String?>(null)
     private val initializedFlow = MutableStateFlow(false)
+
+    private val sessionHealthReportFlow = MutableStateFlow<SessionHealthReport?>(null)
+    val sessionHealthReport: StateFlow<SessionHealthReport?> = sessionHealthReportFlow.asStateFlow()
+    private var openHealthProfileId: String? = null
+    private var sessionHealthProfile: TabProfileEntity? = null
+    private val activeHealthJobs = HashMap<String, Job>()
+    private val autoCheckedProfileIds = HashSet<String>()
+    private val liveReportByProfile = HashMap<String, SessionHealthReport>()
 
     private data class NavigationSlices(
         val activeTabId: String?,
@@ -339,6 +356,250 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun consumeStatusMessage() {
         statusMessageFlow.value = null
+    }
+
+    /**
+     * Automatically runs a single silent background health check the first time a profile
+     * is started (when no cached snapshot exists in Room). Subsequent opens reuse the cache.
+     */
+    fun ensureInitialHealthCheckIfNeeded(
+        profile: TabProfileEntity,
+        runBackgroundCheck: suspend (TabProfileEntity) -> Result<CheckMyIpSnapshot>
+    ) {
+        if (profile.cachedHealthJson.isNotBlank()) return
+        if (autoCheckedProfileIds.contains(profile.id)) return
+        if (activeHealthJobs[profile.id]?.isActive == true) return
+        autoCheckedProfileIds.add(profile.id)
+        launchHealthCheck(profile = profile, openDialog = false, runBackgroundCheck = runBackgroundCheck)
+    }
+
+    /**
+     * Opens the Session Health dialog showing saved cached values immediately without
+     * firing extra network requests. Only launches a check if the profile has never been
+     * analyzed yet (and no check is already running for it).
+     */
+    fun openSessionHealth(
+        profile: TabProfileEntity,
+        runBackgroundCheck: suspend (TabProfileEntity) -> Result<CheckMyIpSnapshot>
+    ) {
+        openHealthProfileId = profile.id
+        sessionHealthProfile = profile
+
+        // If an initial/manual check is already running for this profile, attach to its live state
+        if (activeHealthJobs[profile.id]?.isActive == true) {
+            sessionHealthReportFlow.value = liveReportByProfile[profile.id]
+                ?: SessionHealthEvaluator.buildReport(
+                    profile = profile,
+                    fastIp = null,
+                    fastError = null,
+                    isLoadingFast = true,
+                    checkMyIp = null,
+                    checkMyIpError = null,
+                    isLoadingCheckMyIp = true,
+                    checkMyIpStatusText = "Leyendo checkmyip.com…"
+                )
+            return
+        }
+
+        // Load saved snapshot from Room (always prefer fresh DB copy)
+        viewModelScope.launch {
+            val latest = repository.getProfileById(profile.id) ?: profile
+            val sameConfig = latest.proxyType == profile.proxyType &&
+                latest.proxyHost == profile.proxyHost &&
+                latest.proxyPort == profile.proxyPort &&
+                latest.proxyUsername == profile.proxyUsername &&
+                latest.proxyPassword == profile.proxyPassword &&
+                latest.localeCode == profile.localeCode &&
+                latest.timezoneOverride == profile.timezoneOverride &&
+                latest.devicePreset == profile.devicePreset &&
+                latest.antiFingerprint == profile.antiFingerprint &&
+                latest.blockWebRtc == profile.blockWebRtc
+            val effective = if (sameConfig) latest else profile
+            sessionHealthProfile = effective
+
+            val cached = if (sameConfig) {
+                CachedHealthBundle.fromJsonString(effective.cachedHealthJson)
+            } else {
+                null
+            }
+
+            if (cached != null) {
+                val report = SessionHealthEvaluator.buildReport(
+                    profile = effective,
+                    fastIp = cached.fastIp,
+                    fastError = cached.fastError,
+                    isLoadingFast = false,
+                    checkMyIp = cached.checkMyIp,
+                    checkMyIpError = cached.checkMyIpError,
+                    isLoadingCheckMyIp = false,
+                    checkMyIpStatusText = "",
+                    checkedAtMillis = effective.cachedHealthAt.takeIf { it > 0L } ?: cached.checkedAtMillis,
+                    isFromCache = true
+                )
+                liveReportByProfile[effective.id] = report
+                if (openHealthProfileId == effective.id) {
+                    sessionHealthReportFlow.value = report
+                }
+            } else {
+                launchHealthCheck(
+                    profile = effective,
+                    openDialog = true,
+                    runBackgroundCheck = runBackgroundCheck
+                )
+            }
+        }
+    }
+
+    fun startSessionHealthCheck(
+        profile: TabProfileEntity,
+        runBackgroundCheck: suspend (TabProfileEntity) -> Result<CheckMyIpSnapshot>
+    ) {
+        launchHealthCheck(
+            profile = profile,
+            openDialog = true,
+            runBackgroundCheck = runBackgroundCheck
+        )
+    }
+
+    private fun launchHealthCheck(
+        profile: TabProfileEntity,
+        openDialog: Boolean,
+        runBackgroundCheck: suspend (TabProfileEntity) -> Result<CheckMyIpSnapshot>
+    ) {
+        activeHealthJobs[profile.id]?.cancel()
+        if (openDialog) {
+            openHealthProfileId = profile.id
+            sessionHealthProfile = profile
+        }
+
+        var fastIp: FastIpSnapshot? = null
+        var fastError: String? = null
+        var isLoadingFast = true
+        var checkMyIp: CheckMyIpSnapshot? = null
+        var checkMyIpError: String? = null
+        var isLoadingCheckMyIp = true
+
+        fun publish(isFromCache: Boolean = false, timestamp: Long = System.currentTimeMillis()) {
+            val currentProfile = if (sessionHealthProfile?.id == profile.id) {
+                sessionHealthProfile ?: profile
+            } else {
+                profile
+            }
+            val report = SessionHealthEvaluator.buildReport(
+                profile = currentProfile,
+                fastIp = fastIp,
+                fastError = fastError,
+                isLoadingFast = isLoadingFast,
+                checkMyIp = checkMyIp,
+                checkMyIpError = checkMyIpError,
+                isLoadingCheckMyIp = isLoadingCheckMyIp,
+                checkMyIpStatusText = if (isLoadingCheckMyIp) "Leyendo checkmyip.com…" else "",
+                checkedAtMillis = timestamp,
+                isFromCache = isFromCache
+            )
+            liveReportByProfile[profile.id] = report
+            if (openHealthProfileId == profile.id) {
+                sessionHealthReportFlow.value = report
+            }
+        }
+
+        publish()
+
+        activeHealthJobs[profile.id] = viewModelScope.launch {
+            val fastJob = launch {
+                val res = IpQualityClient.fetch(profile.toProxyConfig())
+                isLoadingFast = false
+                res.onSuccess { snap ->
+                    fastIp = snap
+                }.onFailure { err ->
+                    fastError = err.message ?: "No se pudo consultar la IP."
+                }
+                publish()
+            }
+
+            val bgJob = launch {
+                val res = runBackgroundCheck(profile)
+                isLoadingCheckMyIp = false
+                res.onSuccess { snap ->
+                    checkMyIp = snap
+                }.onFailure { err ->
+                    checkMyIpError = err.message ?: "Lectura en segundo plano no disponible."
+                }
+                publish()
+            }
+
+            fastJob.join()
+            bgJob.join()
+
+            val checkedAt = System.currentTimeMillis()
+            if (fastIp != null || checkMyIp != null) {
+                val bundle = CachedHealthBundle(
+                    fastIp = fastIp,
+                    fastError = fastError,
+                    checkMyIp = checkMyIp,
+                    checkMyIpError = checkMyIpError,
+                    checkedAtMillis = checkedAt
+                )
+                val saved = repository.saveCachedHealth(
+                    tabId = profile.id,
+                    healthJson = bundle.toJsonString(),
+                    checkedAtMillis = checkedAt
+                )
+                if (saved != null) {
+                    if (sessionHealthProfile?.id == saved.id) {
+                        sessionHealthProfile = saved
+                    }
+                    if (editingTabFlow.value?.id == saved.id) {
+                        editingTabFlow.value = saved
+                    }
+                }
+            }
+            publish(isFromCache = false, timestamp = checkedAt)
+        }
+    }
+
+    fun dismissSessionHealth() {
+        // Keep any in-progress initial background check running so it finishes and saves to cache
+        openHealthProfileId = null
+        sessionHealthReportFlow.value = null
+        sessionHealthProfile = null
+    }
+
+    fun getCurrentSessionHealthProfile(): TabProfileEntity? = sessionHealthProfile
+
+    fun alignSessionProfileWithIp(
+        timezone: String?,
+        locale: ProfileLocale?,
+        onUpdated: (TabProfileEntity) -> Unit,
+        runBackgroundCheck: suspend (TabProfileEntity) -> Result<CheckMyIpSnapshot>
+    ) {
+        val current = sessionHealthProfile ?: return
+        viewModelScope.launch {
+            val updated = repository.updateTimezoneAndLocale(
+                tabId = current.id,
+                timezoneOverride = timezone,
+                locale = locale
+            ) ?: return@launch
+            sessionHealthProfile = updated
+            if (editingTabFlow.value?.id == updated.id) {
+                editingTabFlow.value = updated
+            }
+            onUpdated(updated)
+            val details = buildList {
+                if (!timezone.isNullOrBlank()) add("zona $timezone")
+                if (locale != null) add("idioma ${locale.code}")
+            }.joinToString(" e ")
+            statusMessageFlow.value = if (details.isNotBlank()) {
+                "Perfil alineado ($details)"
+            } else {
+                "Perfil alineado con la IP"
+            }
+            launchHealthCheck(
+                profile = updated,
+                openDialog = true,
+                runBackgroundCheck = runBackgroundCheck
+            )
+        }
     }
 
     fun requestCloseTab(tab: TabProfileEntity) {

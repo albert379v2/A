@@ -3,6 +3,7 @@ const NATIVE_HOST = "proxy_router_host";
 let rulesByContext = {};
 let spoofsByContext = {};
 let activeContextId = "";
+let pendingProbeContextId = "";
 const tabToContext = {};
 const cookieStoreToContext = {};
 let nativePort = null;
@@ -109,6 +110,9 @@ function connectHostPort() {
         if (typeof msg.activeContextId === "string") {
           activeContextId = msg.activeContextId;
         }
+        if (typeof msg.pendingProbeContextId === "string") {
+          pendingProbeContextId = msg.pendingProbeContextId;
+        }
         syncWebRtcPrivacy();
         syncPreSpoofContentScript();
       } else if (msg.type === "bindCookieStore" && !isSharedCookieStore(msg.cookieStoreId) && msg.contextId) {
@@ -175,6 +179,9 @@ async function resolveContextId(requestDetails) {
       if (res.spoofs) {
         spoofsByContext = res.spoofs;
       }
+      if (res.pendingProbeContextId !== undefined) {
+        pendingProbeContextId = res.pendingProbeContextId || "";
+      }
       if (res.contextId) {
         if (tabId >= 0) tabToContext[tabId] = res.contextId;
         if (!isSharedCookieStore(storeId)) {
@@ -184,6 +191,9 @@ async function resolveContextId(requestDetails) {
       }
     }
   } catch (e) {}
+  if (pendingProbeContextId && (requestDetails.url || "").toLowerCase().includes("checkmyip.com")) {
+    return pendingProbeContextId;
+  }
   return activeContextId || "";
 }
 
@@ -195,6 +205,9 @@ function resolveContextSync(details) {
   const tabId = typeof details.tabId === "number" ? details.tabId : -1;
   if (tabId >= 0 && tabToContext[tabId]) {
     return tabToContext[tabId];
+  }
+  if (pendingProbeContextId && (details.url || "").toLowerCase().includes("checkmyip.com")) {
+    return pendingProbeContextId;
   }
   return activeContextId || "";
 }

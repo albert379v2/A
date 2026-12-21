@@ -19,6 +19,7 @@ data class TabSpoofSpec(
     val userAgent: String,
     val acceptLanguage: String,
     val localeCode: String,
+    val timezone: String,
     val platform: String,
     val hardwareConcurrency: Int,
     val deviceMemoryGb: Int,
@@ -35,6 +36,7 @@ data class TabSpoofSpec(
         put("userAgent", userAgent)
         put("acceptLanguage", acceptLanguage)
         put("localeCode", localeCode)
+        put("timezone", timezone)
         put("platform", platform)
         put("hardwareConcurrency", hardwareConcurrency)
         put("deviceMemoryGb", deviceMemoryGb)
@@ -57,6 +59,7 @@ data class TabSpoofSpec(
                 userAgent = ua,
                 acceptLanguage = locale.acceptLanguageHeader,
                 localeCode = locale.code,
+                timezone = profile.timezoneOverride.trim(),
                 platform = preset.platform,
                 hardwareConcurrency = preset.hardwareConcurrency,
                 deviceMemoryGb = preset.deviceMemoryGb,
@@ -88,15 +91,18 @@ class ProxyBridgeManager {
         private const val SESSION_APP_ID = "proxy_router_session"
     }
 
-    private val localRelay = LocalProxyRelay()
     private val proxyConfigs = ConcurrentHashMap<String, ProxyConfig>()
     private val spoofSpecs = ConcurrentHashMap<String, TabSpoofSpec>()
     private val tabIdToContext = ConcurrentHashMap<Int, String>()
     private val cookieStoreToContext = ConcurrentHashMap<String, String>()
     private val sessionToContext = Collections.synchronizedMap(IdentityHashMap<GeckoSession, String>())
+    private val probeCallbacks = Collections.synchronizedMap(IdentityHashMap<GeckoSession, (CheckMyIpSnapshot?) -> Unit>())
 
     @Volatile
     private var activeContextId: String = ""
+
+    @Volatile
+    private var pendingProbeContextId: String = ""
 
     @Volatile
     private var installedExtension: WebExtension? = null
@@ -188,6 +194,37 @@ class ProxyBridgeManager {
         pushStateToExtension()
     }
 
+    fun registerProbeSession(
+        session: GeckoSession,
+        probeContextId: String,
+        profile: TabProfileEntity,
+        onResult: (CheckMyIpSnapshot?) -> Unit
+    ) {
+        proxyConfigs[probeContextId] = profile.toProxyConfig()
+        spoofSpecs[probeContextId] = TabSpoofSpec.fromProfile(profile)
+        pendingProbeContextId = probeContextId
+        synchronized(sessionToContext) {
+            sessionToContext[session] = probeContextId
+        }
+        synchronized(probeCallbacks) {
+            probeCallbacks[session] = onResult
+        }
+        installedExtension?.let { ext ->
+            session.webExtensionController.setMessageDelegate(ext, sessionMessageDelegate, SESSION_APP_ID)
+        }
+        pushStateToExtension()
+    }
+
+    fun unregisterProbeSession(session: GeckoSession, probeContextId: String) {
+        synchronized(probeCallbacks) {
+            probeCallbacks.remove(session)
+        }
+        if (pendingProbeContextId == probeContextId) {
+            pendingProbeContextId = ""
+        }
+        unregisterSession(session, probeContextId, wipeRules = true)
+    }
+
     fun unregisterSession(session: GeckoSession, contextId: String, wipeRules: Boolean) {
         synchronized(sessionToContext) {
             sessionToContext.remove(session)
@@ -230,6 +267,7 @@ class ProxyBridgeManager {
             val payload = JSONObject().apply {
                 put("type", "syncState")
                 put("activeContextId", activeContextId)
+                put("pendingProbeContextId", pendingProbeContextId)
                 put("rules", buildRulesJson())
                 put("spoofs", buildSpoofsJson())
             }
@@ -245,22 +283,6 @@ class ProxyBridgeManager {
             rulesObj.put(ctxId, JSONObject().apply {
                 if (!config.isConfigured) {
                     put("type", ProxyType.DIRECT.scheme)
-                } else if (config.type == ProxyType.HTTP || config.type == ProxyType.HTTPS) {
-                    val relayPort = localRelay.ensureRelayPort(config)
-                    if (relayPort != null) {
-                        // Route through local 127.0.0.1 relay so auth and Squid 403 DoH+IPv4 fallback work transparently
-                        put("type", ProxyType.HTTP.scheme)
-                        put("host", "127.0.0.1")
-                        put("port", relayPort)
-                        put("username", "")
-                        put("password", "")
-                    } else {
-                        put("type", config.type.scheme)
-                        put("host", ProxyConfig.normalizeHost(config.host))
-                        put("port", config.port)
-                        put("username", config.username.trim())
-                        put("password", config.password)
-                    }
                 } else {
                     put("type", config.type.scheme)
                     put("host", ProxyConfig.normalizeHost(config.host))
@@ -291,15 +313,19 @@ class ProxyBridgeManager {
             if (json.optString("type") == "resolve") {
                 val tabId = json.optInt("tabId", -1)
                 val storeId = json.optString("cookieStoreId", "")
+                val url = json.optString("url", "")
                 val resolvedCtx = when {
                     !isSharedCookieStore(storeId) && cookieStoreToContext.containsKey(storeId) ->
                         cookieStoreToContext[storeId] ?: activeContextId
                     tabId >= 0 && tabIdToContext.containsKey(tabId) ->
                         tabIdToContext[tabId] ?: activeContextId
+                    pendingProbeContextId.isNotBlank() && url.contains("checkmyip.com", ignoreCase = true) ->
+                        pendingProbeContextId
                     else -> activeContextId
                 }
                 val reply = JSONObject().apply {
                     put("contextId", resolvedCtx)
+                    put("pendingProbeContextId", pendingProbeContextId)
                     put("rules", buildRulesJson())
                     put("spoofs", buildSpoofsJson())
                 }
@@ -353,10 +379,21 @@ class ProxyBridgeManager {
             sender: WebExtension.MessageSender
         ): GeckoResult<Any>? {
             val session = sender.session ?: return null
+            val json = message as? JSONObject
+            val msgType = json?.optString("type").orEmpty()
+            if (msgType == "checkMyIpResult") {
+                val cb = synchronized(probeCallbacks) { probeCallbacks[session] }
+                val dataObj = json?.optJSONObject("data")
+                val parsed = dataObj?.let { SessionHealthEvaluator.parseCheckMyIpPayload(it) }
+                cb?.invoke(parsed)
+                return GeckoResult.fromValue(JSONObject().apply { put("ok", true) })
+            }
             val ctxId = synchronized(sessionToContext) { sessionToContext[session] } ?: return null
+            val isProbe = synchronized(probeCallbacks) { probeCallbacks.containsKey(session) }
             val spoof = spoofSpecs[ctxId]
             val reply = JSONObject().apply {
                 put("contextId", ctxId)
+                put("isCheckMyIpProbe", isProbe)
                 if (spoof != null) {
                     put("spoof", spoof.toJson())
                 }

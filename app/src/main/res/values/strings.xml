@@ -13,6 +13,7 @@
     <string name="cd_tab_thumbnail">Miniatura de pestaña</string>
     <string name="menu_new_isolated_tab">Nueva pestaña aislada</string>
     <string name="menu_config_proxy">Editar perfil y Proxy</string>
+    <string name="menu_session_health">Salud de sesión</string>
     <string name="menu_rename_tab">Renombrar pestaña</string>
     <string name="menu_clear_tab_data">Limpiar datos de esta pestaña</string>
     <string name="menu_desktop_site">Sitio para computadoras</string>

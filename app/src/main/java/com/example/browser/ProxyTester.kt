@@ -87,13 +87,15 @@ object ProxyTester {
         }
 
         if (ipifyRes.code == 200) {
-            // Neutral target works — compare DuckDuckGo variants to pinpoint why only DDG fails
+            // Neutral target works — verify if DuckDuckGo requires IPv4 relay due to Squid ACL
             val ddgDiag = buildTargetDiagnosis(config, useTls, "duckduckgo.com", 443)
             if (ddgDiag != null) {
-                return ProxyTestResult(
-                    true,
+                val note = if (ddgDiag.contains("IPv4(") && ddgDiag.contains(")=200")) {
+                    "Proxy OK (${latency} ms). Tu proxy bloquea duckduckgo.com por dominio (403) pero acepta su IPv4 (200); VaultTab usará el puente IPv4 vía DoH automáticamente."
+                } else {
                     "Proxy OK (${latency} ms) · $ddgDiag"
-                )
+                }
+                return ProxyTestResult(true, note)
             }
             return ProxyTestResult(true, "Proxy ${config.type.displayName} conectado OK (${latency} ms).")
         }

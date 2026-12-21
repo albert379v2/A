@@ -88,6 +88,7 @@ class ProxyBridgeManager {
         private const val SESSION_APP_ID = "proxy_router_session"
     }
 
+    private val localRelay = LocalProxyRelay()
     private val proxyConfigs = ConcurrentHashMap<String, ProxyConfig>()
     private val spoofSpecs = ConcurrentHashMap<String, TabSpoofSpec>()
     private val tabIdToContext = ConcurrentHashMap<Int, String>()
@@ -244,6 +245,22 @@ class ProxyBridgeManager {
             rulesObj.put(ctxId, JSONObject().apply {
                 if (!config.isConfigured) {
                     put("type", ProxyType.DIRECT.scheme)
+                } else if (config.type == ProxyType.HTTP || config.type == ProxyType.HTTPS) {
+                    val relayPort = localRelay.ensureRelayPort(config)
+                    if (relayPort != null) {
+                        // Route through local 127.0.0.1 relay so auth and Squid 403 DoH+IPv4 fallback work transparently
+                        put("type", ProxyType.HTTP.scheme)
+                        put("host", "127.0.0.1")
+                        put("port", relayPort)
+                        put("username", "")
+                        put("password", "")
+                    } else {
+                        put("type", config.type.scheme)
+                        put("host", ProxyConfig.normalizeHost(config.host))
+                        put("port", config.port)
+                        put("username", config.username.trim())
+                        put("password", config.password)
+                    }
                 } else {
                     put("type", config.type.scheme)
                     put("host", ProxyConfig.normalizeHost(config.host))

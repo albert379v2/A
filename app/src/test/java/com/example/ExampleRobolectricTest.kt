@@ -257,4 +257,90 @@ class ExampleRobolectricTest {
         val existing = repository.loadExistingProfiles()
         assertTrue("Empty DB must stay empty on startup menu", existing.isEmpty())
     }
+
+    @Test
+    fun localProxyRelayFallsBackToIpv4OnSquid403AndInjectsAuth() {
+        val receivedRequests = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val mockSquid = java.net.ServerSocket(0, 10, java.net.InetAddress.getByName("127.0.0.1"))
+        val serverThread = Thread {
+            repeat(2) {
+                runCatching {
+                    mockSquid.accept().use { sock ->
+                        val reader = java.io.BufferedReader(
+                            java.io.InputStreamReader(sock.getInputStream(), Charsets.ISO_8859_1)
+                        )
+                        val reqLines = mutableListOf<String>()
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                            reqLines.add(line)
+                        }
+                        val fullReq = reqLines.joinToString("\n")
+                        receivedRequests.add(fullReq)
+                        val out = sock.getOutputStream()
+                        if (reqLines.firstOrNull()?.startsWith("CONNECT duckduckgo.com:443") == true) {
+                            val resp = "HTTP/1.1 403 Forbidden\r\n" +
+                                "Server: squid/5.5\r\n" +
+                                "X-Squid-Error: ERR_ACCESS_DENIED 0\r\n" +
+                                "Content-Length: 0\r\n\r\n"
+                            out.write(resp.toByteArray(Charsets.ISO_8859_1))
+                            out.flush()
+                        } else if (reqLines.firstOrNull()?.startsWith("CONNECT 52.250.42.157:443") == true) {
+                            out.write("HTTP/1.1 200 Connection established\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                            out.flush()
+                            out.write("HELLO_TUNNEL".toByteArray(Charsets.ISO_8859_1))
+                            out.flush()
+                        }
+                    }
+                }
+            }
+        }
+        serverThread.isDaemon = true
+        serverThread.start()
+
+        try {
+            val relay = com.example.browser.LocalProxyRelay(
+                ipv4ResolverOverride = { _, host ->
+                    if (host == "duckduckgo.com") "52.250.42.157" else null
+                }
+            )
+            val upstream = ProxyConfig(
+                type = ProxyType.HTTP,
+                host = "127.0.0.1",
+                port = mockSquid.localPort,
+                username = "u1",
+                password = "p1"
+            )
+            val relayPort = relay.ensureRelayPort(upstream)!!
+
+            java.net.Socket("127.0.0.1", relayPort).use { client ->
+                client.soTimeout = 3000
+                val out = client.getOutputStream()
+                out.write("CONNECT duckduckgo.com:443 HTTP/1.1\r\nHost: duckduckgo.com:443\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                out.flush()
+
+                val reader = java.io.BufferedReader(java.io.InputStreamReader(client.getInputStream(), Charsets.ISO_8859_1))
+                val statusLine = reader.readLine()
+                assertEquals("HTTP/1.1 200 Connection established", statusLine)
+                // Consume blank line after header
+                assertEquals("", reader.readLine())
+                val buf = CharArray(12)
+                var read = 0
+                while (read < buf.size) {
+                    val n = reader.read(buf, read, buf.size - read)
+                    if (n <= 0) break
+                    read += n
+                }
+                assertEquals("HELLO_TUNNEL", String(buf, 0, read))
+            }
+
+            serverThread.join(3000)
+            assertEquals(2, receivedRequests.size)
+            assertTrue(receivedRequests[0].contains("Proxy-Authorization: Basic dTE6cDE="))
+            assertTrue(receivedRequests[1].contains("CONNECT 52.250.42.157:443"))
+            assertTrue(receivedRequests[1].contains("Proxy-Authorization: Basic dTE6cDE="))
+        } finally {
+            mockSquid.close()
+        }
+    }
 }

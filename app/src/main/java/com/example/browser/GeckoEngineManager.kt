@@ -148,6 +148,23 @@ class GeckoEngineManager(
                             "privacy.baselineFingerprintingProtection.overrides",
                             "-CanvasRandomization,-CanvasImageExtractionPrompt,-CanvasExtractionBeforeUserInputIsBlocked,-CanvasExtractionFromThirdPartiesIsBlocked",
                             GeckoPreferenceController.PREF_BRANCH_USER
+                        ),
+                        // Disable Mozilla DoH, enforce remote SOCKS DNS, and disable HTTP/3 (QUIC/UDP)
+                        // so traffic stays strictly on TCP through each profile's configured proxy.
+                        GeckoPreferenceController.SetGeckoPreference.setIntPref(
+                            "network.trr.mode",
+                            5,
+                            GeckoPreferenceController.PREF_BRANCH_USER
+                        ),
+                        GeckoPreferenceController.SetGeckoPreference.setBoolPref(
+                            "network.proxy.socks_remote_dns",
+                            true,
+                            GeckoPreferenceController.PREF_BRANCH_USER
+                        ),
+                        GeckoPreferenceController.SetGeckoPreference.setBoolPref(
+                            "network.http.http3.enable",
+                            false,
+                            GeckoPreferenceController.PREF_BRANCH_USER
                         )
                     )
                 )

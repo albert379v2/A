@@ -1,5 +1,7 @@
 package com.example.browser
 
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import com.example.data.DevicePreset
 import com.example.data.ProfileLocale
@@ -91,6 +93,15 @@ class ProxyBridgeManager {
         private const val HOST_APP_ID = "proxy_router_host"
         private const val SESSION_APP_ID = "proxy_router_session"
         private const val PENDING_LOAD_TTL_MS = 30_000L
+        private const val READY_WAIT_TIMEOUT_MS = 12_000L
+        private const val TICK_INTERVAL_MS = 1_000L
+        private const val LOST_CONNECTION_MESSAGE =
+            "Se perdió la conexión con la extensión de proxy. " +
+                "Las pestañas con proxy están bloqueadas hasta reconectar " +
+                "para no exponer tu IP real."
+        private const val INSTALL_FAILED_MESSAGE =
+            "No se pudo instalar la extensión de proxy. " +
+                "Las pestañas con proxy no se cargaron para no exponer tu IP real."
     }
 
     private val proxyConfigs = ConcurrentHashMap<String, ProxyConfig>()
@@ -109,16 +120,35 @@ class ProxyBridgeManager {
     @Volatile
     private var installedExtension: WebExtension? = null
 
-    private enum class ExtensionState { NOT_STARTED, INSTALLING, READY, FAILED }
-
-    @Volatile
-    private var extensionState: ExtensionState = ExtensionState.NOT_STARTED
+    /**
+     * Handshake/watchdog state machine: READY only after background.js
+     * acks the latest rules version over the native port; disconnect,
+     * missing ack or missing pong degrade fail-closed with bounded
+     * reinstall attempts. Guarded by [watchdogLock]; callbacks are always
+     * invoked outside the lock.
+     */
+    private val watchdog = ExtensionWatchdog()
+    private val watchdogLock = Any()
 
     @Volatile
     private var extensionErrorMessage: String = ""
 
-    private val readyCallbacks =
-        Collections.synchronizedList(mutableListOf<(Boolean) -> Unit>())
+    @Volatile
+    private var incidentNotified: Boolean = false
+
+    @Volatile
+    private var runtimeRef: GeckoRuntime? = null
+
+    private data class ReadyCallback(
+        val deadlineMs: Long,
+        val action: (Boolean) -> Unit
+    )
+
+    private val readyCallbacks = mutableListOf<ReadyCallback>()
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var tickLoopStarted: Boolean = false
+    private var pingSeq: Long = 0L
 
     private data class PendingLoad(
         val contextId: String,
@@ -138,48 +168,144 @@ class ProxyBridgeManager {
         storeId.isBlank() || storeId == "firefox-default" || storeId == "firefox-private"
 
     /**
-     * Runs [action] with true once the proxy extension is installed, or with
-     * false if installation failed. Callers loading a proxy profile MUST NOT
-     * load on false: that would navigate direct with the real IP.
+     * Runs [action] with true only once the extension is demonstrably
+     * alive: port connected AND background.js acked the latest rules
+     * version. While installing/reconnecting the callback waits (bounded
+     * by [READY_WAIT_TIMEOUT_MS]); on FAILED it runs with false at once
+     * and kicks a background reinstall so the next navigation can retry.
+     * Callers loading a proxy profile MUST NOT load on false: that would
+     * navigate direct with the real IP.
      */
     fun whenReady(action: (Boolean) -> Unit) {
-        when (extensionState) {
-            ExtensionState.READY -> action(true)
-            ExtensionState.FAILED -> action(false)
-            else -> {
-                var settled: Boolean? = null
-                synchronized(readyCallbacks) {
-                    when (extensionState) {
-                        ExtensionState.READY -> settled = true
-                        ExtensionState.FAILED -> settled = false
-                        else -> readyCallbacks.add(action)
-                    }
+        var settled: Boolean? = null
+        var kickRetry = false
+        synchronized(watchdogLock) {
+            when {
+                watchdog.isReady -> settled = true
+                watchdog.isFailed -> {
+                    settled = false
+                    kickRetry = watchdog.onInstallStarted(
+                        System.currentTimeMillis(), manualRetry = true
+                    )
                 }
-                settled?.let { action(it) }
+                else -> readyCallbacks.add(
+                    ReadyCallback(
+                        System.currentTimeMillis() + READY_WAIT_TIMEOUT_MS, action
+                    )
+                )
+            }
+        }
+        if (kickRetry) installInternal()
+        settled?.let { action(it) }
+    }
+
+    fun isExtensionReady(): Boolean = synchronized(watchdogLock) { watchdog.isReady }
+
+    fun isExtensionFailed(): Boolean = synchronized(watchdogLock) { watchdog.isFailed }
+
+    fun extensionFailureMessage(): String = extensionErrorMessage
+
+    /** Pushes current rules and waits for their ack via [whenReady]. */
+    fun requestSync() {
+        pushStateToExtension()
+    }
+
+    private fun notifyIncident(message: String) {
+        extensionErrorMessage = message
+        if (!incidentNotified) {
+            incidentNotified = true
+            Log.e(TAG, message)
+            onProxyError?.invoke(message)
+        }
+    }
+
+    private fun onExtensionBecameReady() {
+        incidentNotified = false
+        extensionErrorMessage = ""
+        val pending: List<ReadyCallback>
+        synchronized(watchdogLock) {
+            pending = readyCallbacks.toList()
+            readyCallbacks.clear()
+        }
+        if (pending.isNotEmpty()) {
+            mainHandler.post {
+                // A newer sync may have been pushed after the ack that
+                // released these callbacks; re-wait for its ack instead
+                // of loading ahead of the newest rules.
+                if (isExtensionReady()) {
+                    pending.forEach { it.action(true) }
+                } else {
+                    synchronized(watchdogLock) { readyCallbacks.addAll(pending) }
+                }
             }
         }
     }
 
-    fun isExtensionReady(): Boolean = extensionState == ExtensionState.READY
-
-    fun extensionFailureMessage(): String = extensionErrorMessage
-
-    private fun settleExtensionState(success: Boolean, errorMessage: String = "") {
-        val pending: List<(Boolean) -> Unit>
-        synchronized(readyCallbacks) {
-            extensionState = if (success) ExtensionState.READY else ExtensionState.FAILED
-            extensionErrorMessage = if (success) "" else errorMessage
-            pending = readyCallbacks.toList()
-            readyCallbacks.clear()
+    private fun startTickLoop() {
+        synchronized(watchdogLock) {
+            if (tickLoopStarted) return
+            tickLoopStarted = true
         }
-        if (!success && errorMessage.isNotBlank()) {
-            onProxyError?.invoke(errorMessage)
-        }
-        if (pending.isNotEmpty()) {
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                pending.forEach { cb -> cb(success) }
+        mainHandler.postDelayed(tickRunnable, TICK_INTERVAL_MS)
+    }
+
+    private val tickRunnable = object : Runnable {
+        override fun run() {
+            val now = System.currentTimeMillis()
+            var incident = false
+            val action = synchronized(watchdogLock) {
+                watchdog.tick(now) { incident = true }
             }
+            if (incident) notifyIncident(LOST_CONNECTION_MESSAGE)
+            when (action) {
+                ExtensionWatchdog.TickAction.SEND_PING -> sendPing()
+                ExtensionWatchdog.TickAction.RETRY_INSTALL -> installInternal()
+                ExtensionWatchdog.TickAction.NONE -> Unit
+            }
+            // Loads waiting on a reconnect that is taking too long fail
+            // closed instead of hanging forever.
+            val expired = mutableListOf<ReadyCallback>()
+            synchronized(watchdogLock) {
+                val iterator = readyCallbacks.iterator()
+                while (iterator.hasNext()) {
+                    val cb = iterator.next()
+                    if (now >= cb.deadlineMs) {
+                        expired.add(cb)
+                        iterator.remove()
+                    }
+                }
+            }
+            expired.forEach { it.action(false) }
+            mainHandler.postDelayed(this, TICK_INTERVAL_MS)
         }
+    }
+
+    private fun sendPing() {
+        val port = hostPort
+        if (port == null) {
+            handlePortDisconnect(null)
+            return
+        }
+        try {
+            pingSeq += 1
+            port.postMessage(JSONObject().apply {
+                put("type", "ping")
+                put("seq", pingSeq)
+            })
+        } catch (t: Throwable) {
+            Log.w(TAG, "Unable to ping proxy_router port", t)
+            handlePortDisconnect(port)
+        }
+    }
+
+    private fun handlePortDisconnect(port: WebExtension.Port?) {
+        if (port != null && hostPort !== port) return
+        hostPort = null
+        val newIncident = synchronized(watchdogLock) {
+            watchdog.onDisconnect(System.currentTimeMillis())
+        }
+        if (newIncident) notifyIncident(LOST_CONNECTION_MESSAGE)
+        startTickLoop()
     }
 
     /**
@@ -234,28 +360,39 @@ class ProxyBridgeManager {
     }
 
     fun install(runtime: GeckoRuntime, onReady: (() -> Unit)? = null) {
-        synchronized(readyCallbacks) {
-            when (extensionState) {
-                ExtensionState.READY -> {
-                    onReady?.invoke()
-                    return
-                }
-                ExtensionState.INSTALLING -> return
-                // NOT_STARTED or FAILED: (re)try installation.
-                else -> extensionState = ExtensionState.INSTALLING
-            }
+        runtimeRef = runtime
+        val shouldInstall = synchronized(watchdogLock) {
+            watchdog.onInstallStarted(System.currentTimeMillis())
         }
+        if (!shouldInstall) {
+            // Already ready, or a handshake/reconnect is in flight: the
+            // callback fires if/when the ack confirms readiness.
+            if (onReady != null) {
+                whenReady { ready -> if (ready) onReady.invoke() }
+            }
+            return
+        }
+        if (onReady != null) {
+            whenReady { ready -> if (ready) onReady.invoke() }
+        }
+        installInternal()
+    }
+
+    /**
+     * ensureBuiltIn + delegate wiring. Success here does NOT mean ready:
+     * readiness requires the background.js ack of the rules sync pushed
+     * below (or on port connect, whichever lands last).
+     */
+    private fun installInternal() {
+        val runtime = runtimeRef ?: return
+        startTickLoop()
         runtime.webExtensionController
             .ensureBuiltIn(EXTENSION_URI, EXTENSION_ID)
             .accept(
                 { extension ->
                     if (extension == null) {
                         Log.e(TAG, "proxy_router WebExtension install returned null extension")
-                        settleExtensionState(
-                            success = false,
-                            errorMessage = "No se pudo instalar la extensión de proxy. " +
-                                "Las pestañas con proxy no se cargaron para no exponer tu IP real."
-                        )
+                        onInstallAttemptFailed()
                         return@accept
                     }
                     installedExtension = extension
@@ -270,18 +407,20 @@ class ProxyBridgeManager {
                         }
                     }
                     pushStateToExtension()
-                    settleExtensionState(success = true)
-                    onReady?.invoke()
                 },
                 { error ->
                     Log.e(TAG, "Failed to install proxy_router WebExtension", error)
-                    settleExtensionState(
-                        success = false,
-                        errorMessage = "No se pudo instalar la extensión de proxy. " +
-                            "Las pestañas con proxy no se cargaron para no exponer tu IP real."
-                    )
+                    onInstallAttemptFailed()
                 }
             )
+    }
+
+    private fun onInstallAttemptFailed() {
+        val newIncident = synchronized(watchdogLock) {
+            watchdog.onInstallFailed(System.currentTimeMillis())
+        }
+        if (newIncident) notifyIncident(INSTALL_FAILED_MESSAGE)
+        startTickLoop()
     }
 
     fun registerSession(session: GeckoSession, profile: TabProfileEntity) {
@@ -372,9 +511,13 @@ class ProxyBridgeManager {
 
     private fun pushStateToExtension() {
         val port = hostPort ?: return
+        val version = synchronized(watchdogLock) {
+            watchdog.onSyncSent(System.currentTimeMillis())
+        }
         try {
             val payload = JSONObject().apply {
                 put("type", "syncState")
+                put("rulesVersion", version)
                 put("activeContextId", activeContextId)
                 put("pendingProbeContextId", pendingProbeContextId)
                 put("rules", buildRulesJson())
@@ -384,6 +527,7 @@ class ProxyBridgeManager {
             port.postMessage(payload)
         } catch (t: Throwable) {
             Log.w(TAG, "Unable to push state to proxy_router port", t)
+            handlePortDisconnect(port)
         }
     }
 
@@ -448,6 +592,10 @@ class ProxyBridgeManager {
                 }
                 val reply = JSONObject().apply {
                     put("contextId", resolvedCtx)
+                    put(
+                        "rulesVersion",
+                        synchronized(watchdogLock) { watchdog.sentRulesVersion }
+                    )
                     put("pendingProbeContextId", pendingProbeContextId)
                     put("rules", buildRulesJson())
                     put("spoofs", buildSpoofsJson())
@@ -465,6 +613,16 @@ class ProxyBridgeManager {
                     val json = message as? JSONObject ?: return
                     when (json.optString("type")) {
                         "ready" -> pushStateToExtension()
+                        "stateAck" -> {
+                            val version = json.optLong("rulesVersion", 0L)
+                            val becameReady = synchronized(watchdogLock) {
+                                watchdog.onAck(version, System.currentTimeMillis())
+                            }
+                            if (becameReady) onExtensionBecameReady()
+                        }
+                        "pong" -> synchronized(watchdogLock) {
+                            watchdog.onPong(System.currentTimeMillis())
+                        }
                         "proxyError" -> {
                             val err = json.optString("message", "").trim()
                             if (err.isNotEmpty()) {
@@ -487,9 +645,10 @@ class ProxyBridgeManager {
                 }
 
                 override fun onDisconnect(port: WebExtension.Port) {
-                    if (hostPort === port) {
-                        hostPort = null
-                    }
+                    // Background died or restarted: degrade fail-closed
+                    // instead of keeping a stale READY that would let
+                    // Gecko connect direct.
+                    handlePortDisconnect(port)
                 }
             })
             pushStateToExtension()
@@ -526,5 +685,6 @@ class ProxyBridgeManager {
         }
     }
 }
+
 
 

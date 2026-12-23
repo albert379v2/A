@@ -28,6 +28,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class BrowserViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -47,6 +49,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val findInPageFlow = MutableStateFlow(FindInPageState())
     private val statusMessageFlow = MutableStateFlow<String?>(null)
     private val initializedFlow = MutableStateFlow(false)
+
+    // Serializes navigation persistence in event order: location/title
+    // callbacks fire rapidly and each used to launch an unordered
+    // coroutine, so an older URL could land in Room after a newer one.
+    // Callbacks arrive on the main thread, launches queue in order, and
+    // the Mutex (FIFO) keeps that order through the suspending writes.
+    private val navigationWriteMutex = Mutex()
 
     private val sessionHealthReportFlow = MutableStateFlow<SessionHealthReport?>(null)
     val sessionHealthReport: StateFlow<SessionHealthReport?> = sessionHealthReportFlow.asStateFlow()
@@ -693,7 +702,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             map + (tabId to prev.copy(url = url))
         }
         viewModelScope.launch {
-            repository.updateNavigationState(tabId, url = url)
+            navigationWriteMutex.withLock {
+                repository.updateNavigationState(tabId, url = url)
+            }
         }
     }
 
@@ -703,7 +714,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             map + (tabId to prev.copy(title = title))
         }
         viewModelScope.launch {
-            repository.updateNavigationState(tabId, title = title)
+            navigationWriteMutex.withLock {
+                repository.updateNavigationState(tabId, title = title)
+            }
         }
     }
 
@@ -721,6 +734,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 }
+
 
 
 

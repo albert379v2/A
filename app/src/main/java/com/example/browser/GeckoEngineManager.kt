@@ -1,6 +1,7 @@
 package com.example.browser
 
 import android.content.Context
+import android.util.Log
 import android.graphics.Bitmap
 import android.view.View
 import android.view.ViewGroup
@@ -53,6 +54,8 @@ class GeckoEngineManager(
         get() = getOrCreateRuntime(appContext, proxyBridge)
 
     companion object {
+        private const val TAG = "GeckoEngineManager"
+
         @Volatile
         private var sharedRuntime: GeckoRuntime? = null
 
@@ -94,9 +97,16 @@ class GeckoEngineManager(
         }
 
         private fun disableGeckoCanvasRandomization() {
+            applyAntiLeakPrefs(attempt = 0)
+        }
+
+        private fun applyAntiLeakPrefs(attempt: Int) {
             // Keep Incognito's zero-disk-persistence behavior while disabling Gecko's built-in
             // random Canvas pixel scrambler (privacy.fingerprintingProtection.pbmode) so sites
             // like Whoer do not flag "Canvas changed every draw" on incognito tabs.
+            // The same call sets the anti-leak prefs (DoH off, remote SOCKS DNS,
+            // HTTP/3 off, no proxy failover to direct). If it fails, log it and
+            // retry once instead of silently leaving the leaks open.
             try {
                 GeckoPreferenceController.setGeckoPrefs(
                     listOf(
@@ -146,10 +156,31 @@ class GeckoEngineManager(
                             "network.http.http3.enable",
                             false,
                             GeckoPreferenceController.PREF_BRANCH_USER
+                        ),
+                        // A dead proxy must fail the request, never fall back
+                        // to a direct connection with the real IP.
+                        GeckoPreferenceController.SetGeckoPreference.setBoolPref(
+                            "network.proxy.failover_direct",
+                            false,
+                            GeckoPreferenceController.PREF_BRANCH_USER
                         )
                     )
+                ).accept(
+                    { result ->
+                        val failed = result?.filterValues { !it }?.keys.orEmpty()
+                        if (failed.isNotEmpty()) {
+                            Log.e(TAG, "Anti-leak prefs not applied: $failed (attempt $attempt)")
+                            if (attempt < 1) applyAntiLeakPrefs(attempt + 1)
+                        }
+                    },
+                    { error ->
+                        Log.e(TAG, "Failed to apply anti-leak prefs (attempt $attempt)", error)
+                        if (attempt < 1) applyAntiLeakPrefs(attempt + 1)
+                    }
                 )
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                Log.e(TAG, "Failed to apply anti-leak prefs (attempt $attempt)", t)
+                if (attempt < 1) applyAntiLeakPrefs(attempt + 1)
             }
         }
     }
@@ -183,6 +214,61 @@ class GeckoEngineManager(
             }
         }
         applyVisibility()
+    }
+
+    /**
+     * Loads [url] only when it cannot leak: direct profiles load normally;
+     * proxy profiles wait for the proxy extension and, if it failed to
+     * install, do not load at all and surface an error instead.
+     */
+    private fun loadUriFailClosed(
+        session: GeckoSession,
+        contextId: String,
+        url: String,
+        requiresProxy: Boolean,
+        stillValid: () -> Boolean = { true }
+    ) {
+        if (!requiresProxy) {
+            proxyBridge.expectLoad(contextId, url)
+            session.loadUri(url)
+            return
+        }
+        proxyBridge.whenReady { ready ->
+            if (!stillValid()) return@whenReady
+            if (ready) {
+                proxyBridge.expectLoad(contextId, url)
+                session.loadUri(url)
+            } else {
+                listener.onProxyError(
+                    proxyBridge.extensionFailureMessage().ifBlank {
+                        "La extensión de proxy no está disponible. " +
+                            "La pestaña no se cargó para no exponer tu IP real."
+                    }
+                )
+            }
+        }
+    }
+
+    private fun reloadFailClosed(tabId: String) {
+        val holder = liveTabs[tabId] ?: return
+        val config = proxyBridge.getProxyConfig(holder.contextId)
+        if (config != null && !config.requiresProxy) {
+            holder.session.reload()
+            return
+        }
+        proxyBridge.whenReady { ready ->
+            if (liveTabs[tabId] !== holder) return@whenReady
+            if (ready) {
+                holder.session.reload()
+            } else {
+                listener.onProxyError(
+                    proxyBridge.extensionFailureMessage().ifBlank {
+                        "La extensión de proxy no está disponible. " +
+                            "La pestaña no se recargó para no exponer tu IP real."
+                    }
+                )
+            }
+        }
     }
 
     fun ensureTabSession(
@@ -248,12 +334,15 @@ class GeckoEngineManager(
             )
         }
 
-        // Load saved URL only after proxy_router & privacy WebExtension is installed
-        proxyBridge.whenReady {
-            if (liveTabs.containsKey(profile.id)) {
-                session.loadUri(profile.currentUrl)
-            }
-        }
+        // Load saved URL only after proxy_router & privacy WebExtension is
+        // installed; proxy profiles fail closed if installation failed.
+        loadUriFailClosed(
+            session = session,
+            contextId = profile.contextId,
+            url = profile.currentUrl,
+            requiresProxy = profile.toProxyConfig().requiresProxy,
+            stillValid = { liveTabs.containsKey(profile.id) }
+        )
         applyVisibility()
     }
 
@@ -284,11 +373,18 @@ class GeckoEngineManager(
     fun loadUrl(tabId: String, rawInput: String) {
         val holder = liveTabs[tabId] ?: return
         val formatted = normalizeInputToUrl(rawInput)
-        holder.session.loadUri(formatted)
+        val config = proxyBridge.getProxyConfig(holder.contextId)
+        loadUriFailClosed(
+            session = holder.session,
+            contextId = holder.contextId,
+            url = formatted,
+            requiresProxy = config?.requiresProxy ?: true,
+            stillValid = { liveTabs[tabId] === holder }
+        )
     }
 
     fun reload(tabId: String) {
-        liveTabs[tabId]?.session?.reload()
+        reloadFailClosed(tabId)
     }
 
     fun stop(tabId: String) {
@@ -346,7 +442,13 @@ class GeckoEngineManager(
 
             liveTabs[updated.id] = holder.copy(session = newSession)
             applyVisibility()
-            newSession.loadUri(targetUrl)
+            loadUriFailClosed(
+                session = newSession,
+                contextId = updated.contextId,
+                url = targetUrl,
+                requiresProxy = updated.toProxyConfig().requiresProxy,
+                stillValid = { liveTabs[updated.id]?.session === newSession }
+            )
             return
         }
 
@@ -354,7 +456,7 @@ class GeckoEngineManager(
         val resolvedUa = updated.resolvedUserAgent()
         holder.session.settings.userAgentOverride = resolvedUa.ifBlank { null }
         if (reloadPage) {
-            holder.session.reload()
+            reloadFailClosed(updated.id)
         }
     }
 
@@ -370,7 +472,7 @@ class GeckoEngineManager(
         } else {
             GeckoSessionSettings.VIEWPORT_MODE_MOBILE
         }
-        holder.session.reload()
+        reloadFailClosed(tabId)
     }
 
     fun findInPage(
@@ -402,11 +504,11 @@ class GeckoEngineManager(
         runtime.storageController.clearDataForSessionContext(holder.contextId)
         runtime.storageController.clearData(StorageController.ClearFlags.ALL_CACHES).accept(
             {
-                holder.session.reload()
+                reloadFailClosed(tabId)
                 onGeckoCleared?.invoke()
             },
             { _ ->
-                holder.session.reload()
+                reloadFailClosed(tabId)
                 onGeckoCleared?.invoke()
             }
         )
@@ -592,9 +694,19 @@ class GeckoEngineManager(
                             )
                         )
 
-                        proxyBridge.whenReady {
-                            if (cont.isActive) {
+                        proxyBridge.whenReady { ready ->
+                            if (!cont.isActive) return@whenReady
+                            if (ready) {
                                 probeSession.loadUri("https://checkmyip.com/es")
+                            } else {
+                                cont.resume(
+                                    Result.failure(
+                                        IllegalStateException(
+                                            "La extensión de proxy no está disponible; " +
+                                                "no se consultó checkmyip.com para no exponer tu IP real."
+                                        )
+                                    )
+                                )
                             }
                         }
                     }
@@ -820,4 +932,5 @@ class GeckoEngineManager(
     private val canGoBackMap = HashMap<String, Boolean>()
     private val canGoForwardMap = HashMap<String, Boolean>()
 }
+
 

@@ -4,6 +4,7 @@ let rulesByContext = {};
 let spoofsByContext = {};
 let activeContextId = "";
 let pendingProbeContextId = "";
+let pendingLoads = [];
 const tabToContext = {};
 const cookieStoreToContext = {};
 let nativePort = null;
@@ -32,13 +33,48 @@ function utf8ToBase64(input) {
   }
 }
 
+const lastProxyErrorAt = {};
 function notifyProxyError(message) {
   if (!message) return;
+  const text = String(message);
+  const now = Date.now();
+  if (lastProxyErrorAt[text] && now - lastProxyErrorAt[text] < 10000) return;
+  lastProxyErrorAt[text] = now;
   try {
     if (nativePort) {
-      nativePort.postMessage({ type: "proxyError", message: String(message) });
+      nativePort.postMessage({ type: "proxyError", message: text });
     }
   } catch (e) {}
+}
+
+function ruleRequiresProxy(rule) {
+  return !!rule && !!rule.type && rule.type !== "direct";
+}
+
+function anyProxyRule() {
+  return Object.values(rulesByContext).some((rule) => ruleRequiresProxy(rule));
+}
+
+function isValidProxyRule(rule) {
+  if (!ruleRequiresProxy(rule) || rule.invalid) return false;
+  const cleanHost = normalizeProxyHost(rule.host);
+  const portNum = Number(rule.port);
+  return !!cleanHost && !cleanHost.includes(" ") &&
+    Number.isFinite(portNum) && portNum > 0 && portNum <= 65535;
+}
+
+// Dead-end proxy: if webRequest cancellation somehow does not stop the
+// request, connecting here fails instead of leaking direct. Never return
+// {type:"direct"} or an invalid ProxyInfo for a profile that wants a proxy:
+// Firefox falls back to a direct connection in both cases.
+function blockedProxyInfo(ctxId) {
+  return {
+    type: "http",
+    host: "127.0.0.1",
+    port: 9,
+    failoverTimeout: 1,
+    connectionIsolationKey: ctxId ? String(ctxId) : "vaulttab-blocked"
+  };
 }
 
 function shouldBlockWebRtcForActive() {
@@ -113,6 +149,9 @@ function connectHostPort() {
         if (typeof msg.pendingProbeContextId === "string") {
           pendingProbeContextId = msg.pendingProbeContextId;
         }
+        if (Array.isArray(msg.pendingLoads)) {
+          pendingLoads = msg.pendingLoads;
+        }
         syncWebRtcPrivacy();
         syncPreSpoofContentScript();
       } else if (msg.type === "bindCookieStore" && !isSharedCookieStore(msg.cookieStoreId) && msg.contextId) {
@@ -153,7 +192,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   }
 });
 
-async function resolveContextId(requestDetails) {
+function lookupBoundContext(requestDetails) {
   const storeId = requestDetails.cookieStoreId || "";
   if (!isSharedCookieStore(storeId) && cookieStoreToContext[storeId]) {
     return cookieStoreToContext[storeId];
@@ -162,6 +201,14 @@ async function resolveContextId(requestDetails) {
   if (tabId >= 0 && tabToContext[tabId]) {
     return tabToContext[tabId];
   }
+  return "";
+}
+
+async function resolveContextIdOnce(requestDetails) {
+  const bound = lookupBoundContext(requestDetails);
+  if (bound) return bound;
+  const storeId = requestDetails.cookieStoreId || "";
+  const tabId = typeof requestDetails.tabId === "number" ? requestDetails.tabId : -1;
   try {
     const res = await Promise.race([
       browser.runtime.sendNativeMessage(NATIVE_HOST, {
@@ -182,6 +229,9 @@ async function resolveContextId(requestDetails) {
       if (res.pendingProbeContextId !== undefined) {
         pendingProbeContextId = res.pendingProbeContextId || "";
       }
+      if (Array.isArray(res.pendingLoads)) {
+        pendingLoads = res.pendingLoads;
+      }
       if (res.contextId) {
         if (tabId >= 0) tabToContext[tabId] = res.contextId;
         if (!isSharedCookieStore(storeId)) {
@@ -194,22 +244,41 @@ async function resolveContextId(requestDetails) {
   if (pendingProbeContextId && (requestDetails.url || "").toLowerCase().includes("checkmyip.com")) {
     return pendingProbeContextId;
   }
-  return activeContextId || "";
+  // Fail closed: never guess the active tab. Empty means "unattributed";
+  // callers block the request when any proxy profile exists.
+  return "";
+}
+
+async function resolveContextId(requestDetails) {
+  let ctxId = await resolveContextIdOnce(requestDetails);
+  if (ctxId) return ctxId;
+  const tabId = typeof requestDetails.tabId === "number" ? requestDetails.tabId : -1;
+  if (tabId >= 0 && anyProxyRule()) {
+    // The content script binds tabId -> context at document_start; give an
+    // early subresource a brief window to become attributable before the
+    // fail-closed cancellation kicks in.
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    ctxId = lookupBoundContext(requestDetails);
+    if (ctxId) return ctxId;
+  }
+  return "";
 }
 
 function resolveContextSync(details) {
-  const storeId = details.cookieStoreId || "";
-  if (!isSharedCookieStore(storeId) && cookieStoreToContext[storeId]) {
-    return cookieStoreToContext[storeId];
-  }
-  const tabId = typeof details.tabId === "number" ? details.tabId : -1;
-  if (tabId >= 0 && tabToContext[tabId]) {
-    return tabToContext[tabId];
-  }
+  const bound = lookupBoundContext(details);
+  if (bound) return bound;
   if (pendingProbeContextId && (details.url || "").toLowerCase().includes("checkmyip.com")) {
     return pendingProbeContextId;
   }
-  return activeContextId || "";
+  const url = (details.url || "").trim().replace(/\/$/, "");
+  if (url) {
+    const pending = pendingLoads.find(
+      (entry) => entry && entry.contextId &&
+        String(entry.url || "").trim().replace(/\/$/, "") === url
+    );
+    if (pending) return pending.contextId;
+  }
+  return "";
 }
 
 function normalizeProxyHost(rawHost) {
@@ -229,14 +298,17 @@ function normalizeProxyHost(rawHost) {
 }
 
 function buildProxyInfo(rule, ctxId) {
-  if (!rule || !rule.type || rule.type === "direct") {
+  if (rule && rule.type === "direct") {
     return { type: "direct" };
+  }
+  if (!isValidProxyRule(rule)) {
+    notifyProxyError(
+      "Configuración de proxy inválida o incompleta: la petición se bloqueó para no exponer tu IP real."
+    );
+    return blockedProxyInfo(ctxId);
   }
   const cleanHost = normalizeProxyHost(rule.host);
   const portNum = Number(rule.port);
-  if (!cleanHost || cleanHost.includes(" ") || !Number.isFinite(portNum) || portNum <= 0 || portNum > 65535) {
-    return { type: "direct" };
-  }
 
   const isolationKey = ctxId ? String(ctxId) : "";
 
@@ -283,10 +355,49 @@ if (browser.proxy && browser.proxy.onError) {
 browser.proxy.onRequest.addListener(
   async (requestDetails) => {
     const ctxId = await resolveContextId(requestDetails);
-    const rule = ctxId ? rulesByContext[ctxId] : null;
-    return buildProxyInfo(rule, ctxId);
+    if (!ctxId) {
+      // Unattributed request: direct only when no profile wants a proxy.
+      return anyProxyRule() ? blockedProxyInfo("") : { type: "direct" };
+    }
+    return buildProxyInfo(rulesByContext[ctxId], ctxId);
   },
   { urls: ["<all_urls>"] }
+);
+
+// Fail-closed safety net: proxy.onRequest cannot cancel a request, and an
+// invalid ProxyInfo makes Firefox connect direct. Cancel here any web
+// request that should use a proxy but cannot be routed safely.
+browser.webRequest.onBeforeRequest.addListener(
+  async (details) => {
+    const tabId = typeof details.tabId === "number" ? details.tabId : -1;
+    if (tabId < 0) return {};
+    const ctxId = await resolveContextId(details);
+    if (!ctxId) {
+      if (anyProxyRule()) {
+        notifyProxyError(
+          "No se pudo atribuir la petición a una pestaña: se bloqueó para no exponer tu IP real."
+        );
+        return { cancel: true };
+      }
+      return {};
+    }
+    const rule = rulesByContext[ctxId];
+    if (ruleRequiresProxy(rule) && !isValidProxyRule(rule)) {
+      notifyProxyError(
+        "Configuración de proxy inválida o incompleta: la petición se bloqueó para no exponer tu IP real."
+      );
+      return { cancel: true };
+    }
+    if (!rule && anyProxyRule()) {
+      notifyProxyError(
+        "No se encontró la regla de proxy de la pestaña: la petición se bloqueó para no exponer tu IP real."
+      );
+      return { cancel: true };
+    }
+    return {};
+  },
+  { urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"] },
+  ["blocking"]
 );
 
 browser.webRequest.onBeforeSendHeaders.addListener(
@@ -365,3 +476,4 @@ browser.webRequest.onAuthRequired.addListener(
   { urls: ["<all_urls>"] },
   ["blocking"]
 );
+

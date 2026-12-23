@@ -6,6 +6,7 @@ import com.example.data.ProfileLocale
 import com.example.data.ProxyConfig
 import com.example.data.ProxyType
 import com.example.data.TabProfileEntity
+import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
@@ -89,6 +90,7 @@ class ProxyBridgeManager {
         private const val EXTENSION_ID = "proxy-router@vaulttab.local"
         private const val HOST_APP_ID = "proxy_router_host"
         private const val SESSION_APP_ID = "proxy_router_session"
+        private const val PENDING_LOAD_TTL_MS = 30_000L
     }
 
     private val proxyConfigs = ConcurrentHashMap<String, ProxyConfig>()
@@ -107,10 +109,24 @@ class ProxyBridgeManager {
     @Volatile
     private var installedExtension: WebExtension? = null
 
-    @Volatile
-    private var isExtensionReady: Boolean = false
+    private enum class ExtensionState { NOT_STARTED, INSTALLING, READY, FAILED }
 
-    private val readyCallbacks = Collections.synchronizedList(mutableListOf<() -> Unit>())
+    @Volatile
+    private var extensionState: ExtensionState = ExtensionState.NOT_STARTED
+
+    @Volatile
+    private var extensionErrorMessage: String = ""
+
+    private val readyCallbacks =
+        Collections.synchronizedList(mutableListOf<(Boolean) -> Unit>())
+
+    private data class PendingLoad(
+        val contextId: String,
+        val url: String,
+        val expiresAtMs: Long
+    )
+
+    private val pendingLoads = Collections.synchronizedList(mutableListOf<PendingLoad>())
 
     @Volatile
     private var hostPort: WebExtension.Port? = null
@@ -121,63 +137,149 @@ class ProxyBridgeManager {
     private fun isSharedCookieStore(storeId: String): Boolean =
         storeId.isBlank() || storeId == "firefox-default" || storeId == "firefox-private"
 
-    fun whenReady(action: () -> Unit) {
-        if (isExtensionReady) {
-            action()
-            return
-        }
-        var runNow = false
-        synchronized(readyCallbacks) {
-            if (isExtensionReady) {
-                runNow = true
-            } else {
-                readyCallbacks.add(action)
+    /**
+     * Runs [action] with true once the proxy extension is installed, or with
+     * false if installation failed. Callers loading a proxy profile MUST NOT
+     * load on false: that would navigate direct with the real IP.
+     */
+    fun whenReady(action: (Boolean) -> Unit) {
+        when (extensionState) {
+            ExtensionState.READY -> action(true)
+            ExtensionState.FAILED -> action(false)
+            else -> {
+                var settled: Boolean? = null
+                synchronized(readyCallbacks) {
+                    when (extensionState) {
+                        ExtensionState.READY -> settled = true
+                        ExtensionState.FAILED -> settled = false
+                        else -> readyCallbacks.add(action)
+                    }
+                }
+                settled?.let { action(it) }
             }
-        }
-        if (runNow) {
-            action()
         }
     }
 
-    private fun markReadyAndDrain() {
-        val pending: List<() -> Unit>
+    fun isExtensionReady(): Boolean = extensionState == ExtensionState.READY
+
+    fun extensionFailureMessage(): String = extensionErrorMessage
+
+    private fun settleExtensionState(success: Boolean, errorMessage: String = "") {
+        val pending: List<(Boolean) -> Unit>
         synchronized(readyCallbacks) {
-            isExtensionReady = true
+            extensionState = if (success) ExtensionState.READY else ExtensionState.FAILED
+            extensionErrorMessage = if (success) "" else errorMessage
             pending = readyCallbacks.toList()
             readyCallbacks.clear()
         }
+        if (!success && errorMessage.isNotBlank()) {
+            onProxyError?.invoke(errorMessage)
+        }
         if (pending.isNotEmpty()) {
             android.os.Handler(android.os.Looper.getMainLooper()).post {
-                pending.forEach { cb -> cb() }
+                pending.forEach { cb -> cb(success) }
             }
         }
     }
 
+    /**
+     * Records that Kotlin is about to load [url] for [contextId], so the
+     * extension can attribute the first main-frame request (which fires
+     * before the content script can bind tabId -> context) to the right
+     * profile instead of guessing the active tab.
+     */
+    fun expectLoad(contextId: String, url: String) {
+        if (contextId.isBlank() || url.isBlank()) return
+        synchronized(pendingLoads) {
+            prunePendingLoadsLocked()
+            pendingLoads.add(
+                PendingLoad(contextId, url, System.currentTimeMillis() + PENDING_LOAD_TTL_MS)
+            )
+        }
+        pushStateToExtension()
+    }
+
+    private fun prunePendingLoadsLocked() {
+        val now = System.currentTimeMillis()
+        pendingLoads.removeIf { it.expiresAtMs < now }
+    }
+
+    private fun consumePendingLoad(url: String): String? {
+        if (url.isBlank()) return null
+        synchronized(pendingLoads) {
+            prunePendingLoadsLocked()
+            val normalized = url.trim().trimEnd('/')
+            val idx = pendingLoads.indexOfFirst {
+                it.url.trim().trimEnd('/') == normalized
+            }
+            if (idx >= 0) {
+                return pendingLoads.removeAt(idx).contextId
+            }
+        }
+        return null
+    }
+
+    private fun buildPendingLoadsJson(): JSONArray {
+        val arr = JSONArray()
+        synchronized(pendingLoads) {
+            prunePendingLoadsLocked()
+            pendingLoads.forEach { pending ->
+                arr.put(JSONObject().apply {
+                    put("contextId", pending.contextId)
+                    put("url", pending.url)
+                })
+            }
+        }
+        return arr
+    }
+
     fun install(runtime: GeckoRuntime, onReady: (() -> Unit)? = null) {
+        synchronized(readyCallbacks) {
+            when (extensionState) {
+                ExtensionState.READY -> {
+                    onReady?.invoke()
+                    return
+                }
+                ExtensionState.INSTALLING -> return
+                // NOT_STARTED or FAILED: (re)try installation.
+                else -> extensionState = ExtensionState.INSTALLING
+            }
+        }
         runtime.webExtensionController
             .ensureBuiltIn(EXTENSION_URI, EXTENSION_ID)
             .accept(
                 { extension ->
-                    if (extension != null) {
-                        installedExtension = extension
-                        extension.setMessageDelegate(hostMessageDelegate, HOST_APP_ID)
-                        synchronized(sessionToContext) {
-                            sessionToContext.keys.forEach { session ->
-                                session.webExtensionController.setMessageDelegate(
-                                    extension,
-                                    sessionMessageDelegate,
-                                    SESSION_APP_ID
-                                )
-                            }
-                        }
-                        pushStateToExtension()
+                    if (extension == null) {
+                        Log.e(TAG, "proxy_router WebExtension install returned null extension")
+                        settleExtensionState(
+                            success = false,
+                            errorMessage = "No se pudo instalar la extensión de proxy. " +
+                                "Las pestañas con proxy no se cargaron para no exponer tu IP real."
+                        )
+                        return@accept
                     }
-                    markReadyAndDrain()
+                    installedExtension = extension
+                    extension.setMessageDelegate(hostMessageDelegate, HOST_APP_ID)
+                    synchronized(sessionToContext) {
+                        sessionToContext.keys.forEach { session ->
+                            session.webExtensionController.setMessageDelegate(
+                                extension,
+                                sessionMessageDelegate,
+                                SESSION_APP_ID
+                            )
+                        }
+                    }
+                    pushStateToExtension()
+                    settleExtensionState(success = true)
                     onReady?.invoke()
                 },
                 { error ->
                     Log.e(TAG, "Failed to install proxy_router WebExtension", error)
-                    markReadyAndDrain()
+                    settleExtensionState(
+                        success = false,
+                        errorMessage = "No se pudo instalar la extensión de proxy. " +
+                            "Las pestañas con proxy no se cargaron para no exponer tu IP real."
+                    )
                 }
             )
     }
@@ -270,6 +372,7 @@ class ProxyBridgeManager {
                 put("pendingProbeContextId", pendingProbeContextId)
                 put("rules", buildRulesJson())
                 put("spoofs", buildSpoofsJson())
+                put("pendingLoads", buildPendingLoadsJson())
             }
             port.postMessage(payload)
         } catch (t: Throwable) {
@@ -281,14 +384,24 @@ class ProxyBridgeManager {
         val rulesObj = JSONObject()
         proxyConfigs.forEach { (ctxId, config) ->
             rulesObj.put(ctxId, JSONObject().apply {
-                if (!config.isConfigured) {
-                    put("type", ProxyType.DIRECT.scheme)
-                } else {
-                    put("type", config.type.scheme)
-                    put("host", ProxyConfig.normalizeHost(config.host))
-                    put("port", config.port)
-                    put("username", config.username.trim())
-                    put("password", config.password)
+                when {
+                    !config.requiresProxy -> put("type", ProxyType.DIRECT.scheme)
+                    config.isConfigured -> {
+                        put("type", config.type.scheme)
+                        put("host", ProxyConfig.normalizeHost(config.host))
+                        put("port", config.port)
+                        put("username", config.username.trim())
+                        put("password", config.password)
+                    }
+                    else -> {
+                        // Proxy requested but host/port unusable. Send it as an
+                        // explicit invalid rule so the extension blocks the
+                        // request instead of silently going direct.
+                        put("type", config.type.scheme)
+                        put("host", ProxyConfig.normalizeHost(config.host))
+                        put("port", config.port)
+                        put("invalid", true)
+                    }
                 }
             })
         }
@@ -314,20 +427,24 @@ class ProxyBridgeManager {
                 val tabId = json.optInt("tabId", -1)
                 val storeId = json.optString("cookieStoreId", "")
                 val url = json.optString("url", "")
+                // Fail closed: never guess the active tab for a request we
+                // cannot attribute. An empty contextId tells the extension
+                // to block the request if any proxy profile exists.
                 val resolvedCtx = when {
                     !isSharedCookieStore(storeId) && cookieStoreToContext.containsKey(storeId) ->
-                        cookieStoreToContext[storeId] ?: activeContextId
+                        cookieStoreToContext[storeId] ?: ""
                     tabId >= 0 && tabIdToContext.containsKey(tabId) ->
-                        tabIdToContext[tabId] ?: activeContextId
+                        tabIdToContext[tabId] ?: ""
                     pendingProbeContextId.isNotBlank() && url.contains("checkmyip.com", ignoreCase = true) ->
                         pendingProbeContextId
-                    else -> activeContextId
+                    else -> consumePendingLoad(url) ?: ""
                 }
                 val reply = JSONObject().apply {
                     put("contextId", resolvedCtx)
                     put("pendingProbeContextId", pendingProbeContextId)
                     put("rules", buildRulesJson())
                     put("spoofs", buildSpoofsJson())
+                    put("pendingLoads", buildPendingLoadsJson())
                 }
                 return GeckoResult.fromValue(reply)
             }
@@ -402,3 +519,4 @@ class ProxyBridgeManager {
         }
     }
 }
+

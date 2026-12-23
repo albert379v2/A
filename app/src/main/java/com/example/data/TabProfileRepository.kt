@@ -114,11 +114,14 @@ class TabProfileRepository(
 
         val nextSlot = suggestNextSlotNumber()
         val tabId = "tab_$nextSlot"
-        val child = source.copy(
+        // Re-read the source row: the caller may hold a stale snapshot, and
+        // the child must inherit the proxy/config as currently stored.
+        val freshSource = dao.getProfileById(source.id) ?: source
+        val child = freshSource.copy(
             id = tabId,
             slotNumber = nextSlot,
             currentUrl = initialUrl.trim().ifEmpty { DEFAULT_HOME_URL },
-            pageTitle = if (source.isIncognito) "Incógnito · Nueva pestaña" else "Nueva pestaña",
+            pageTitle = if (freshSource.isIncognito) "Incógnito · Nueva pestaña" else "Nueva pestaña",
             profileDirName = tabId,
             isOpen = true,
             sortOrder = (openTabs.maxOfOrNull { it.sortOrder } ?: 0) + 1,
@@ -140,13 +143,14 @@ class TabProfileRepository(
         url: String? = null,
         title: String? = null
     ) {
-        val current = dao.getProfileById(tabId) ?: return
-        val updated = current.copy(
-            currentUrl = url?.takeIf { it.isNotBlank() && it != "about:blank" } ?: current.currentUrl,
-            pageTitle = title?.takeIf { it.isNotBlank() } ?: current.pageTitle,
+        // Partial atomic UPDATE: only navigation columns change, so this
+        // can never revert a concurrent proxy/config or health write.
+        dao.updateNavigationState(
+            id = tabId,
+            url = url?.takeIf { it.isNotBlank() && it != "about:blank" },
+            title = title?.takeIf { it.isNotBlank() },
             lastAccessedAt = System.currentTimeMillis()
         )
-        dao.upsert(updated)
     }
 
     suspend fun updateTabConfiguration(
@@ -155,9 +159,9 @@ class TabProfileRepository(
         proxyConfig: ProxyConfig
     ): TabProfileEntity? {
         val current = dao.getProfileById(tabId) ?: return null
-        val sanitizedLabel = label.trim().ifEmpty { current.label }
-        val updated = current.copy(
-            label = sanitizedLabel,
+        val rows = dao.updateTabConfiguration(
+            id = tabId,
+            label = label.trim().ifEmpty { current.label },
             proxyType = proxyConfig.type.name,
             proxyHost = proxyConfig.host.trim(),
             proxyPort = proxyConfig.port.coerceIn(0, 65535),
@@ -165,8 +169,8 @@ class TabProfileRepository(
             proxyPassword = proxyConfig.password,
             lastAccessedAt = System.currentTimeMillis()
         )
-        dao.upsert(updated)
-        return updated
+        if (rows == 0) return null
+        return dao.getProfileById(tabId)
     }
 
     suspend fun updateFullTabConfiguration(
@@ -174,9 +178,9 @@ class TabProfileRepository(
         config: NewTabProfileConfig
     ): TabProfileEntity? {
         val current = dao.getProfileById(tabId) ?: return null
-        val sanitizedLabel = config.label.trim().ifEmpty { current.label }
-        val updated = current.copy(
-            label = sanitizedLabel,
+        val rows = dao.updateFullTabConfiguration(
+            id = tabId,
+            label = config.label.trim().ifEmpty { current.label },
             proxyType = config.proxyConfig.type.name,
             proxyHost = config.proxyConfig.host.trim(),
             proxyPort = config.proxyConfig.port.coerceIn(0, 65535),
@@ -192,8 +196,8 @@ class TabProfileRepository(
             fingerprintSeed = config.fingerprintSeed,
             lastAccessedAt = System.currentTimeMillis()
         )
-        dao.upsert(updated)
-        return updated
+        if (rows == 0) return null
+        return dao.getProfileById(tabId)
     }
 
     suspend fun updateTimezoneAndLocale(
@@ -201,14 +205,14 @@ class TabProfileRepository(
         timezoneOverride: String?,
         locale: ProfileLocale?
     ): TabProfileEntity? {
-        val current = dao.getProfileById(tabId) ?: return null
-        val updated = current.copy(
-            timezoneOverride = timezoneOverride?.trim() ?: current.timezoneOverride,
-            localeCode = locale?.code ?: current.localeCode,
+        val rows = dao.updateTimezoneAndLocale(
+            id = tabId,
+            timezoneOverride = timezoneOverride?.trim(),
+            localeCode = locale?.code,
             lastAccessedAt = System.currentTimeMillis()
         )
-        dao.upsert(updated)
-        return updated
+        if (rows == 0) return null
+        return dao.getProfileById(tabId)
     }
 
     suspend fun saveCachedHealth(
@@ -216,13 +220,9 @@ class TabProfileRepository(
         healthJson: String,
         checkedAtMillis: Long
     ): TabProfileEntity? {
-        val current = dao.getProfileById(tabId) ?: return null
-        val updated = current.copy(
-            cachedHealthJson = healthJson,
-            cachedHealthAt = checkedAtMillis
-        )
-        dao.upsert(updated)
-        return updated
+        val rows = dao.updateCachedHealth(tabId, healthJson, checkedAtMillis)
+        if (rows == 0) return null
+        return dao.getProfileById(tabId)
     }
 
     suspend fun getProfileById(tabId: String): TabProfileEntity? = dao.getProfileById(tabId)
@@ -233,7 +233,7 @@ class TabProfileRepository(
             dao.deleteById(tabId)
             storageManager.deleteProfileDirectory(profile.profileDirName)
         } else {
-            dao.upsert(profile.copy(isOpen = false, lastAccessedAt = System.currentTimeMillis()))
+            dao.updateIsOpen(tabId, isOpen = false, lastAccessedAt = System.currentTimeMillis())
         }
         return profile
     }
@@ -242,13 +242,14 @@ class TabProfileRepository(
         if (dao.countOpenTabs() >= MAX_OPEN_TABS) return null
         val profile = dao.getProfileById(tabId) ?: return null
         val openTabs = dao.getOpenTabsSync()
-        val restored = profile.copy(
-            isOpen = true,
+        val rows = dao.restoreProfile(
+            id = tabId,
             sortOrder = (openTabs.maxOfOrNull { it.sortOrder } ?: 0) + 1,
             lastAccessedAt = System.currentTimeMillis()
         )
+        if (rows == 0) return null
+        val restored = dao.getProfileById(tabId) ?: return null
         storageManager.ensureProfileDirectory(restored.profileDirName, restored.contextId)
-        dao.upsert(restored)
         return restored
     }
 
@@ -267,13 +268,13 @@ class TabProfileRepository(
 
     suspend fun renameTab(tabId: String, newLabel: String): TabProfileEntity? {
         val current = dao.getProfileById(tabId) ?: return null
-        val sanitized = newLabel.trim().ifEmpty { current.label }
-        val updated = current.copy(
-            label = sanitized,
+        val rows = dao.updateLabel(
+            id = tabId,
+            label = newLabel.trim().ifEmpty { current.label },
             lastAccessedAt = System.currentTimeMillis()
         )
-        dao.upsert(updated)
-        return updated
+        if (rows == 0) return null
+        return dao.getProfileById(tabId)
     }
 
     suspend fun clearTabTransientFiles(profileDirName: String, contextId: String) {
@@ -298,4 +299,5 @@ class TabProfileRepository(
     fun getProfileDirectory(profileDirName: String): File =
         storageManager.getProfileDirectory(profileDirName)
 }
+
 

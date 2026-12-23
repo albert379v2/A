@@ -70,3 +70,79 @@ internal fun escapeHtml(text: String): String =
         .replace(">", "&gt;")
         .replace("\"", "&quot;")
         .replace("'", "&#39;")
+
+/**
+ * Picks a safe file name for a download whose body Gecko already fetched
+ * (through the tab's proxy). Prefers Content-Disposition, then the URL
+ * path, then a generic name with an extension guessed from the MIME type.
+ * The result never contains path separators or leading dots, so it cannot
+ * escape the Downloads collection.
+ */
+internal fun downloadFileName(
+    contentDisposition: String?,
+    uri: String?,
+    contentType: String?
+): String {
+    val fromHeader = contentDisposition?.let { header ->
+        // RFC 5987 filename*=UTF-8''name%20x.pdf wins over plain filename=
+        val star = Regex("""filename\*\s*=\s*[^']*'[^']*'([^;]+)""", RegexOption.IGNORE_CASE)
+            .find(header)?.groupValues?.get(1)?.trim()?.trim('"')
+        val plain = Regex("""filename\s*=\s*"?([^";]+)"?""", RegexOption.IGNORE_CASE)
+            .find(header)?.groupValues?.get(1)?.trim()
+        (star ?: plain)?.let { decodePercent(it) }
+    }
+    val fromUri = uri
+        ?.substringBefore('?')
+        ?.substringBefore('#')
+        ?.trimEnd('/')
+        ?.substringAfterLast('/')
+        ?.let { decodePercent(it) }
+        ?.takeIf { it.contains('.') }
+    val raw = fromHeader?.takeIf { it.isNotBlank() }
+        ?: fromUri?.takeIf { it.isNotBlank() }
+        ?: "descarga" + extensionForMimeType(contentType)
+    return sanitizeDownloadFileName(raw)
+}
+
+internal fun sanitizeDownloadFileName(raw: String): String {
+    val cleaned = raw
+        .substringAfterLast('/')
+        .substringAfterLast('\\')
+        .replace(Regex("[\\u0000-\\u001F\\u007F<>:\"/\\\\|?*]"), "_")
+        .trim()
+        .trim('.')
+        .trim()
+    val base = cleaned.ifBlank { "descarga" }
+    return if (base.length > 120) {
+        val dot = base.lastIndexOf('.')
+        if (dot > 0 && base.length - dot <= 10) {
+            base.substring(0, 120 - (base.length - dot)) + base.substring(dot)
+        } else {
+            base.substring(0, 120)
+        }
+    } else {
+        base
+    }
+}
+
+private fun decodePercent(value: String): String = try {
+    java.net.URLDecoder.decode(value.replace("+", "%2B"), "UTF-8")
+} catch (_: Exception) {
+    value
+}
+
+private fun extensionForMimeType(contentType: String?): String =
+    when (contentType?.substringBefore(';')?.trim()?.lowercase()) {
+        "application/pdf" -> ".pdf"
+        "application/zip" -> ".zip"
+        "application/json" -> ".json"
+        "text/plain" -> ".txt"
+        "text/html" -> ".html"
+        "image/png" -> ".png"
+        "image/jpeg" -> ".jpg"
+        "image/gif" -> ".gif"
+        "image/webp" -> ".webp"
+        "audio/mpeg" -> ".mp3"
+        "video/mp4" -> ".mp4"
+        else -> ""
+    }

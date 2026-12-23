@@ -328,15 +328,22 @@ class ProxyBridgeManager {
     }
 
     fun unregisterSession(session: GeckoSession, contextId: String, wipeRules: Boolean) {
-        synchronized(sessionToContext) {
+        // Child tabs (target="_blank") share the source contextId. While a
+        // sibling session still uses it, its proxy rules and tab/cookie
+        // bindings must survive this session going away; removing them
+        // would make the sibling fail closed (or worse, misroute).
+        val contextStillInUse = synchronized(sessionToContext) {
             sessionToContext.remove(session)
+            sessionToContext.values.any { it == contextId }
         }
-        if (wipeRules) {
+        if (wipeRules && !contextStillInUse) {
             proxyConfigs.remove(contextId)
             spoofSpecs.remove(contextId)
         }
-        tabIdToContext.entries.removeIf { it.value == contextId }
-        cookieStoreToContext.entries.removeIf { it.value == contextId }
+        if (!contextStillInUse) {
+            tabIdToContext.entries.removeIf { it.value == contextId }
+            cookieStoreToContext.entries.removeIf { it.value == contextId }
+        }
         pushStateToExtension()
     }
 
@@ -519,4 +526,5 @@ class ProxyBridgeManager {
         }
     }
 }
+
 

@@ -10,6 +10,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
 data class ProxyTestResult(
@@ -115,7 +116,14 @@ object ProxyTester {
 
         val socket: Socket = if (useTls) {
             val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-            factory.createSocket(rawSocket, config.host, config.port, true)
+            val ssl = factory.createSocket(rawSocket, config.host, config.port, true) as SSLSocket
+            // Verify the certificate belongs to the proxy host before sending
+            // credentials over this socket.
+            val params = ssl.sslParameters
+            params.endpointIdentificationAlgorithm = "HTTPS"
+            ssl.sslParameters = params
+            ssl.startHandshake()
+            ssl
         } else {
             rawSocket
         }
@@ -259,3 +267,4 @@ object ProxyTester {
         }
     }
 }
+

@@ -672,12 +672,20 @@ class GeckoEngineManager(
 
     fun releaseAllOnDestroy() {
         liveTabs.values.forEach { holder ->
+            // Drop the closed session from the shared proxy bridge so a
+            // recreated Activity does not inherit stale session->context
+            // entries. Rules are kept (wipeRules = false): the profile is
+            // not being deleted, and re-registering on relaunch refreshes
+            // them from the stored profile anyway.
+            proxyBridge.unregisterSession(holder.session, holder.contextId, wipeRules = false)
             containerLayout?.removeView(holder.geckoView)
             holder.geckoView.releaseSession()
             holder.session.close()
         }
         liveTabs.clear()
         containerLayout = null
+        currentVisibleTabId = null
+        isGridVisible = false
     }
 
     suspend fun runBackgroundCheckMyIp(
@@ -1153,6 +1161,7 @@ class GeckoEngineManager(
     private val canGoBackMap = HashMap<String, Boolean>()
     private val canGoForwardMap = HashMap<String, Boolean>()
 }
+
 
 
 

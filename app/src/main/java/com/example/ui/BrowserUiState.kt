@@ -34,6 +34,23 @@ data class BrowserUiState(
     val canReturnToActiveTab: Boolean
         get() = activeTabId != null && activeTabId in launchedTabIds && openTabs.any { it.id == activeTabId }
 
+    /**
+     * Active tab whose Gecko session must exist right now: it was already
+     * launched by the user and the grid is not covering it. After an
+     * Activity recreation the ViewModel survives with this state but the
+     * new GeckoEngineManager has no sessions, so the root composable
+     * re-ensures this tab instead of showing a blank page. On cold start
+     * nothing is launched and the grid is up, so this stays null and no
+     * profile auto-launches.
+     */
+    val activeTabToEnsure: TabProfileEntity?
+        get() = if (!showTabGrid) {
+            activeTab?.takeIf { it.id in launchedTabIds }
+        } else {
+            null
+        }
+
     val canCreateNewTab: Boolean
         get() = openTabs.size < TabProfileRepository.MAX_OPEN_TABS
 }
+

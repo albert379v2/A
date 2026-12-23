@@ -102,6 +102,7 @@ internal class ExtensionWatchdog(
      * demonstrably alive with current rules, refusing loads helps no one.
      */
     fun onAck(version: Long, nowMs: Long): Boolean {
+        val wasReady = isReady
         // Cap at the newest version actually sent: an ack can never
         // pre-confirm a sync that has not happened yet.
         val capped = minOf(version, sentRulesVersion)
@@ -111,7 +112,6 @@ internal class ExtensionWatchdog(
         lastAliveAtMs = nowMs
         awaitingPong = false
         if (state == State.NOT_STARTED) return false
-        val wasReady = isReady
         if (sentRulesVersion > 0L && ackedRulesVersion >= sentRulesVersion) {
             state = State.READY
             reconnectAttempts = 0

@@ -8,6 +8,11 @@ let pendingLoads = [];
 const tabToContext = {};
 const cookieStoreToContext = {};
 let nativePort = null;
+// False until Kotlin's rules have been applied at least once. If this
+// background script restarts, rulesByContext is empty and anyProxyRule()
+// would say "direct" for everyone: fail closed until the first sync.
+let stateSynced = false;
+let reconnectDelayMs = 500;
 let registeredPreSpoof = null;
 let lastPreSpoofJson = "";
 let preSpoofSeq = 0;
@@ -131,40 +136,70 @@ async function syncPreSpoofContentScript() {
 
 syncWebRtcPrivacy();
 
+function ackState(rulesVersion) {
+  // Handshake: Kotlin only treats the extension as ready after this ack
+  // confirms the rules version it sent is the one applied here.
+  try {
+    if (nativePort) {
+      nativePort.postMessage({
+        type: "stateAck",
+        rulesVersion: typeof rulesVersion === "number" ? rulesVersion : 0,
+        ruleCount: Object.keys(rulesByContext).length
+      });
+    }
+  } catch (e) {}
+}
+
+function applySyncedState(msg) {
+  if (msg.rules) {
+    rulesByContext = msg.rules;
+  }
+  if (msg.spoofs) {
+    spoofsByContext = msg.spoofs;
+  }
+  if (typeof msg.activeContextId === "string") {
+    activeContextId = msg.activeContextId;
+  }
+  if (typeof msg.pendingProbeContextId === "string") {
+    pendingProbeContextId = msg.pendingProbeContextId;
+  }
+  if (Array.isArray(msg.pendingLoads)) {
+    pendingLoads = msg.pendingLoads;
+  }
+  if (msg.rules) {
+    stateSynced = true;
+  }
+  syncWebRtcPrivacy();
+  syncPreSpoofContentScript();
+}
+
 function connectHostPort() {
   try {
     nativePort = browser.runtime.connectNative(NATIVE_HOST);
     nativePort.onMessage.addListener((msg) => {
       if (!msg) return;
+      reconnectDelayMs = 500;
       if (msg.type === "syncState") {
-        if (msg.rules) {
-          rulesByContext = msg.rules;
-        }
-        if (msg.spoofs) {
-          spoofsByContext = msg.spoofs;
-        }
-        if (typeof msg.activeContextId === "string") {
-          activeContextId = msg.activeContextId;
-        }
-        if (typeof msg.pendingProbeContextId === "string") {
-          pendingProbeContextId = msg.pendingProbeContextId;
-        }
-        if (Array.isArray(msg.pendingLoads)) {
-          pendingLoads = msg.pendingLoads;
-        }
-        syncWebRtcPrivacy();
-        syncPreSpoofContentScript();
+        applySyncedState(msg);
+        ackState(msg.rulesVersion);
+      } else if (msg.type === "ping") {
+        try {
+          nativePort.postMessage({ type: "pong", seq: msg.seq || 0 });
+        } catch (e) {}
       } else if (msg.type === "bindCookieStore" && !isSharedCookieStore(msg.cookieStoreId) && msg.contextId) {
         cookieStoreToContext[msg.cookieStoreId] = msg.contextId;
       }
     });
     nativePort.onDisconnect.addListener(() => {
       nativePort = null;
-      setTimeout(connectHostPort, 500);
+      setTimeout(connectHostPort, reconnectDelayMs);
+      reconnectDelayMs = Math.min(reconnectDelayMs * 2, 5000);
     });
     nativePort.postMessage({ type: "ready" });
   } catch (e) {
     nativePort = null;
+    setTimeout(connectHostPort, reconnectDelayMs);
+    reconnectDelayMs = Math.min(reconnectDelayMs * 2, 5000);
   }
 }
 
@@ -220,18 +255,8 @@ async function resolveContextIdOnce(requestDetails) {
       new Promise((resolve) => setTimeout(() => resolve(null), 1500))
     ]);
     if (res) {
-      if (res.rules) {
-        rulesByContext = res.rules;
-      }
-      if (res.spoofs) {
-        spoofsByContext = res.spoofs;
-      }
-      if (res.pendingProbeContextId !== undefined) {
-        pendingProbeContextId = res.pendingProbeContextId || "";
-      }
-      if (Array.isArray(res.pendingLoads)) {
-        pendingLoads = res.pendingLoads;
-      }
+      applySyncedState(res);
+      ackState(res.rulesVersion);
       if (res.contextId) {
         if (tabId >= 0) tabToContext[tabId] = res.contextId;
         if (!isSharedCookieStore(storeId)) {
@@ -355,6 +380,14 @@ if (browser.proxy && browser.proxy.onError) {
 browser.proxy.onRequest.addListener(
   async (requestDetails) => {
     const ctxId = await resolveContextId(requestDetails);
+    if (!stateSynced) {
+      // Background restarted and Kotlin's rules have not landed yet:
+      // empty rules must never read as "everyone direct".
+      notifyProxyError(
+        "La extensión de proxy aún no sincroniza sus reglas: la petición se bloqueó para no exponer tu IP real."
+      );
+      return blockedProxyInfo(ctxId);
+    }
     if (!ctxId) {
       // Unattributed request: direct only when no profile wants a proxy.
       return anyProxyRule() ? blockedProxyInfo("") : { type: "direct" };
@@ -372,6 +405,12 @@ browser.webRequest.onBeforeRequest.addListener(
     const tabId = typeof details.tabId === "number" ? details.tabId : -1;
     if (tabId < 0) return {};
     const ctxId = await resolveContextId(details);
+    if (!stateSynced) {
+      notifyProxyError(
+        "La extensión de proxy aún no sincroniza sus reglas: la petición se bloqueó para no exponer tu IP real."
+      );
+      return { cancel: true };
+    }
     if (!ctxId) {
       if (anyProxyRule()) {
         notifyProxyError(
@@ -476,4 +515,5 @@ browser.webRequest.onAuthRequired.addListener(
   { urls: ["<all_urls>"] },
   ["blocking"]
 );
+
 

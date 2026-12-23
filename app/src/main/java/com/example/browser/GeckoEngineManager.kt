@@ -5,6 +5,8 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.util.Log
 import android.graphics.Bitmap
@@ -107,7 +109,77 @@ class GeckoEngineManager(
         }
 
         private fun disableGeckoCanvasRandomization() {
+            synchronized(prefsLock) { prefsState = PrefsState.APPLYING }
             applyAntiLeakPrefs(attempt = 0)
+        }
+
+        // Anti-leak prefs gate: the first load of a proxy profile waits
+        // until Gecko confirms these prefs are applied. Confirming only
+        // in Log.e (the old behavior) left a window where a proxy tab
+        // could resolve DNS locally or fail over to direct.
+        private enum class PrefsState { NOT_STARTED, APPLYING, APPLIED, FAILED }
+
+        private val ANTI_LEAK_PREFS = setOf(
+            "network.trr.mode",
+            "network.proxy.socks_remote_dns",
+            "network.http.http3.enable",
+            "network.proxy.failover_direct"
+        )
+
+        private const val PREFS_FAILED_MESSAGE =
+            "No se pudieron aplicar las protecciones anti-fuga (DNS/DoH/HTTP3). " +
+                "La pestaña con proxy no se cargó para no exponer tu IP real."
+
+        private val prefsLock = Any()
+        private var prefsState: PrefsState = PrefsState.NOT_STARTED
+        private val prefsCallbacks = mutableListOf<(Boolean) -> Unit>()
+        private val prefsHandler = Handler(Looper.getMainLooper())
+
+        /**
+         * Runs [action] with true once the anti-leak prefs are confirmed
+         * applied, false if they could not be applied after retries.
+         * A FAILED state kicks a fresh retry round: the callback waits
+         * for that round instead of failing instantly forever.
+         */
+        fun whenAntiLeakPrefsReady(action: (Boolean) -> Unit) {
+            var settled: Boolean? = null
+            var kickRetry = false
+            synchronized(prefsLock) {
+                when (prefsState) {
+                    PrefsState.APPLIED -> settled = true
+                    PrefsState.APPLYING -> prefsCallbacks.add(action)
+                    PrefsState.NOT_STARTED, PrefsState.FAILED -> {
+                        prefsState = PrefsState.APPLYING
+                        prefsCallbacks.add(action)
+                        kickRetry = true
+                    }
+                }
+            }
+            if (kickRetry) applyAntiLeakPrefs(attempt = 0)
+            settled?.let { action(it) }
+        }
+
+        private fun settlePrefsState(applied: Boolean) {
+            val pending: List<(Boolean) -> Unit>
+            synchronized(prefsLock) {
+                prefsState = if (applied) PrefsState.APPLIED else PrefsState.FAILED
+                pending = prefsCallbacks.toList()
+                prefsCallbacks.clear()
+            }
+            if (pending.isNotEmpty()) {
+                prefsHandler.post { pending.forEach { it(applied) } }
+            }
+        }
+
+        private fun onAntiLeakPrefsAttemptFailed(attempt: Int) {
+            if (attempt < 2) {
+                prefsHandler.postDelayed(
+                    { applyAntiLeakPrefs(attempt + 1) },
+                    600L * (attempt + 1)
+                )
+            } else {
+                settlePrefsState(applied = false)
+            }
         }
 
         private fun applyAntiLeakPrefs(attempt: Int) {
@@ -115,8 +187,9 @@ class GeckoEngineManager(
             // random Canvas pixel scrambler (privacy.fingerprintingProtection.pbmode) so sites
             // like Whoer do not flag "Canvas changed every draw" on incognito tabs.
             // The same call sets the anti-leak prefs (DoH off, remote SOCKS DNS,
-            // HTTP/3 off, no proxy failover to direct). If it fails, log it and
-            // retry once instead of silently leaving the leaks open.
+            // HTTP/3 off, no proxy failover to direct). Proxy loads wait
+            // for confirmation via whenAntiLeakPrefsReady; failures retry
+            // with backoff instead of silently leaving the leaks open.
             try {
                 GeckoPreferenceController.setGeckoPrefs(
                     listOf(
@@ -178,19 +251,34 @@ class GeckoEngineManager(
                 ).accept(
                     { result ->
                         val failed = result?.filterValues { !it }?.keys.orEmpty()
-                        if (failed.isNotEmpty()) {
-                            Log.e(TAG, "Anti-leak prefs not applied: $failed (attempt $attempt)")
-                            if (attempt < 1) applyAntiLeakPrefs(attempt + 1)
+                        val antiLeakFailed = failed.intersect(ANTI_LEAK_PREFS)
+                        when {
+                            result == null -> {
+                                Log.e(TAG, "Anti-leak prefs result was null (attempt $attempt)")
+                                onAntiLeakPrefsAttemptFailed(attempt)
+                            }
+                            antiLeakFailed.isNotEmpty() -> {
+                                Log.e(TAG, "Anti-leak prefs not applied: $antiLeakFailed (attempt $attempt)")
+                                onAntiLeakPrefsAttemptFailed(attempt)
+                            }
+                            else -> {
+                                if (failed.isNotEmpty()) {
+                                    // Fingerprint prefs failing is logged
+                                    // but does not block proxy loads.
+                                    Log.e(TAG, "Non anti-leak prefs not applied: $failed")
+                                }
+                                settlePrefsState(applied = true)
+                            }
                         }
                     },
                     { error ->
                         Log.e(TAG, "Failed to apply anti-leak prefs (attempt $attempt)", error)
-                        if (attempt < 1) applyAntiLeakPrefs(attempt + 1)
+                        onAntiLeakPrefsAttemptFailed(attempt)
                     }
                 )
             } catch (t: Throwable) {
                 Log.e(TAG, "Failed to apply anti-leak prefs (attempt $attempt)", t)
-                if (attempt < 1) applyAntiLeakPrefs(attempt + 1)
+                onAntiLeakPrefsAttemptFailed(attempt)
             }
         }
     }
@@ -227,9 +315,38 @@ class GeckoEngineManager(
     }
 
     /**
+     * Both gates a proxy load must pass, in order: the extension alive
+     * with the latest rules acked, then anti-leak prefs confirmed.
+     * [onBlocked] receives the user-facing reason; nothing loads.
+     */
+    private fun whenProxyRoutingReady(
+        onReady: () -> Unit,
+        onBlocked: (String) -> Unit
+    ) {
+        proxyBridge.whenReady { ready ->
+            if (!ready) {
+                onBlocked(
+                    proxyBridge.extensionFailureMessage().ifBlank {
+                        "La extensión de proxy no está disponible. " +
+                            "La pestaña no se cargó para no exponer tu IP real."
+                    }
+                )
+                return@whenReady
+            }
+            whenAntiLeakPrefsReady { prefsApplied ->
+                if (prefsApplied) {
+                    onReady()
+                } else {
+                    onBlocked(PREFS_FAILED_MESSAGE)
+                }
+            }
+        }
+    }
+
+    /**
      * Loads [url] only when it cannot leak: direct profiles load normally;
-     * proxy profiles wait for the proxy extension and, if it failed to
-     * install, do not load at all and surface an error instead.
+     * proxy profiles wait for the extension handshake ack and the
+     * anti-leak prefs gate, and do not load at all if either fails.
      */
     private fun loadUriFailClosed(
         session: GeckoSession,
@@ -238,25 +355,21 @@ class GeckoEngineManager(
         requiresProxy: Boolean,
         stillValid: () -> Boolean = { true }
     ) {
+        // Register the pending load (and push its rules sync) BEFORE the
+        // gates, so the ack we wait for covers this exact load.
+        proxyBridge.expectLoad(contextId, url)
         if (!requiresProxy) {
-            proxyBridge.expectLoad(contextId, url)
             session.loadUri(url)
             return
         }
-        proxyBridge.whenReady { ready ->
-            if (!stillValid()) return@whenReady
-            if (ready) {
-                proxyBridge.expectLoad(contextId, url)
-                session.loadUri(url)
-            } else {
-                listener.onProxyError(
-                    proxyBridge.extensionFailureMessage().ifBlank {
-                        "La extensión de proxy no está disponible. " +
-                            "La pestaña no se cargó para no exponer tu IP real."
-                    }
-                )
+        whenProxyRoutingReady(
+            onReady = {
+                if (stillValid()) session.loadUri(url)
+            },
+            onBlocked = { message ->
+                if (stillValid()) listener.onProxyError(message)
             }
-        }
+        )
     }
 
     private fun reloadFailClosed(tabId: String) {
@@ -266,19 +379,15 @@ class GeckoEngineManager(
             holder.session.reload()
             return
         }
-        proxyBridge.whenReady { ready ->
-            if (liveTabs[tabId] !== holder) return@whenReady
-            if (ready) {
-                holder.session.reload()
-            } else {
-                listener.onProxyError(
-                    proxyBridge.extensionFailureMessage().ifBlank {
-                        "La extensión de proxy no está disponible. " +
-                            "La pestaña no se recargó para no exponer tu IP real."
-                    }
-                )
+        proxyBridge.requestSync()
+        whenProxyRoutingReady(
+            onReady = {
+                if (liveTabs[tabId] === holder) holder.session.reload()
+            },
+            onBlocked = { message ->
+                if (liveTabs[tabId] === holder) listener.onProxyError(message)
             }
-        }
+        )
     }
 
     fun ensureTabSession(
@@ -397,29 +506,25 @@ class GeckoEngineManager(
             proxyBridge.setActiveContextId(profile.contextId)
             val session = buildSession(profile, desktopMode)
             addLiveTab(profile, activityContext, session)
-            // Attribute Gecko's upcoming load to this context before it
-            // starts, so the proxy router never has to guess the tab.
-            proxyBridge.expectLoad(profile.contextId, uri)
             applyVisibility()
             result.complete(session)
         }
+        // Attribute Gecko's upcoming load to this context before it
+        // starts, so the proxy router never has to guess the tab. For a
+        // proxy profile this also pushes the rules sync whose ack the
+        // gate below waits for.
+        proxyBridge.expectLoad(profile.contextId, uri)
         if (!profile.toProxyConfig().requiresProxy) {
             proceed()
             return
         }
-        proxyBridge.whenReady { ready ->
-            if (ready) {
-                proceed()
-            } else {
-                listener.onProxyError(
-                    proxyBridge.extensionFailureMessage().ifBlank {
-                        "La extensión de proxy no está disponible. " +
-                            "La ventana nueva no se abrió para no exponer tu IP real."
-                    }
-                )
+        whenProxyRoutingReady(
+            onReady = { proceed() },
+            onBlocked = { message ->
+                listener.onProxyError(message)
                 result.complete(null)
             }
-        }
+        )
     }
 
     fun setVisibleTab(tabId: String?, showGrid: Boolean) {
@@ -468,11 +573,32 @@ class GeckoEngineManager(
     }
 
     fun goBack(tabId: String) {
-        liveTabs[tabId]?.session?.goBack()
+        navigateHistoryFailClosed(tabId) { it.goBack() }
     }
 
     fun goForward(tabId: String) {
-        liveTabs[tabId]?.session?.goForward()
+        navigateHistoryFailClosed(tabId) { it.goForward() }
+    }
+
+    private fun navigateHistoryFailClosed(
+        tabId: String,
+        navigate: (GeckoSession) -> Unit
+    ) {
+        val holder = liveTabs[tabId] ?: return
+        val config = proxyBridge.getProxyConfig(holder.contextId)
+        if (config != null && !config.requiresProxy) {
+            navigate(holder.session)
+            return
+        }
+        proxyBridge.requestSync()
+        whenProxyRoutingReady(
+            onReady = {
+                if (liveTabs[tabId] === holder) navigate(holder.session)
+            },
+            onBlocked = { message ->
+                if (liveTabs[tabId] === holder) listener.onProxyError(message)
+            }
+        )
     }
 
     fun updateProxyConfig(contextId: String, proxyConfig: ProxyConfig) {
@@ -786,7 +912,20 @@ class GeckoEngineManager(
 
                         proxyBridge.whenReady { ready ->
                             if (!cont.isActive) return@whenReady
-                            if (ready) {
+                            if (ready && profile.toProxyConfig().requiresProxy) {
+                                whenAntiLeakPrefsReady { prefsApplied ->
+                                    if (!cont.isActive) return@whenAntiLeakPrefsReady
+                                    if (prefsApplied) {
+                                        probeSession.loadUri("https://checkmyip.com/es")
+                                    } else {
+                                        cont.resume(
+                                            Result.failure(
+                                                IllegalStateException(PREFS_FAILED_MESSAGE)
+                                            )
+                                        )
+                                    }
+                                }
+                            } else if (ready) {
                                 probeSession.loadUri("https://checkmyip.com/es")
                             } else {
                                 cont.resume(
@@ -874,11 +1013,13 @@ class GeckoEngineManager(
                 // direct. (Still installing is fine: createWindowSession
                 // waits for readiness before completing the result.)
                 val cfg = proxyBridge.getProxyConfigForSession(session)
-                if (cfg?.requiresProxy == true &&
-                    !proxyBridge.isExtensionReady() &&
-                    proxyBridge.extensionFailureMessage().isNotBlank()
-                ) {
-                    listener.onProxyError(proxyBridge.extensionFailureMessage())
+                if (cfg?.requiresProxy == true && proxyBridge.isExtensionFailed()) {
+                    listener.onProxyError(
+                        proxyBridge.extensionFailureMessage().ifBlank {
+                            "La extensión de proxy no está disponible. " +
+                                "La ventana nueva no se abrió para no exponer tu IP real."
+                        }
+                    )
                     return null
                 }
                 val result = GeckoResult<GeckoSession>()
@@ -1161,6 +1302,7 @@ class GeckoEngineManager(
     private val canGoBackMap = HashMap<String, Boolean>()
     private val canGoForwardMap = HashMap<String, Boolean>()
 }
+
 
 
 

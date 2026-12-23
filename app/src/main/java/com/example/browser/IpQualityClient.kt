@@ -26,21 +26,20 @@ object IpQualityClient {
     private const val MAX_RESPONSE_BYTES = 32 * 1024
 
     suspend fun fetch(config: ProxyConfig): Result<FastIpSnapshot> = withContext(Dispatchers.IO) {
-        val startMs = System.currentTimeMillis()
-        val ipApiResult = runCatching {
-            val body = httpGetViaProxy(
-                config = config,
-                host = "ip-api.com",
-                port = 80,
-                path = "/json/?fields=status,message,country,countryCode,city,timezone,offset,isp,org,as,mobile,proxy,hosting,query",
-                useTls = false
+        // Fail closed: a profile that asks for a proxy but has an incomplete
+        // configuration must never be checked over a direct connection, or the
+        // report would present the device's real IP as the profile's IP.
+        if (config.isInvalid) {
+            return@withContext Result.failure(
+                IllegalStateException(
+                    "Configuración de proxy inválida: verifica Host y Puerto. " +
+                        "No se consultó la IP para no exponer la conexión directa."
+                )
             )
-            parseIpApiJson(body, System.currentTimeMillis() - startMs)
         }
-        if (ipApiResult.isSuccess) {
-            return@withContext ipApiResult
-        }
-
+        val startMs = System.currentTimeMillis()
+        // HTTPS only: ip-api.com's free endpoint is HTTP-only, so it is no
+        // longer used; ipwho.is serves the same data over TLS.
         val ipWhoResult = runCatching {
             val body = httpGetViaProxy(
                 config = config,
@@ -55,37 +54,13 @@ object IpQualityClient {
             return@withContext ipWhoResult
         }
 
-        val err = ipApiResult.exceptionOrNull() ?: ipWhoResult.exceptionOrNull()
+        val err = ipWhoResult.exceptionOrNull()
         val msg = when (err) {
             is UnknownHostException -> "No se pudo resolver el host del proxy o del servicio IP."
             is SocketTimeoutException -> "Tiempo de espera agotado al consultar la IP por el proxy."
             else -> err?.localizedMessage?.take(120) ?: "No se pudo obtener información de la IP."
         }
         Result.failure(Exception(msg, err))
-    }
-
-    private fun parseIpApiJson(body: String, latencyMs: Long): FastIpSnapshot {
-        val json = JSONObject(body)
-        if (json.optString("status") != "success") {
-            throw IllegalStateException(json.optString("message", "ip-api rechazó la consulta"))
-        }
-        val ip = json.optString("query").trim()
-        if (ip.isEmpty()) throw IllegalStateException("Respuesta de ip-api sin IP")
-        return FastIpSnapshot(
-            ip = ip,
-            country = json.optString("country").trim(),
-            countryCode = json.optString("countryCode").trim(),
-            city = json.optString("city").trim(),
-            isp = json.optString("isp").ifBlank { json.optString("org") }.trim(),
-            asn = json.optString("as").trim(),
-            timezone = json.optString("timezone").trim(),
-            offsetSeconds = if (json.has("offset")) json.optInt("offset") else null,
-            isHosting = if (json.has("hosting")) json.optBoolean("hosting") else null,
-            isProxy = if (json.has("proxy")) json.optBoolean("proxy") else null,
-            isMobile = if (json.has("mobile")) json.optBoolean("mobile") else null,
-            latencyMs = latencyMs,
-            source = "ip-api.com"
-        )
     }
 
     private fun parseIpWhoJson(body: String, latencyMs: Long): FastIpSnapshot {
@@ -128,8 +103,13 @@ object IpQualityClient {
         path: String,
         useTls: Boolean
     ): String {
+        if (config.isInvalid) {
+            throw IllegalStateException(
+                "Configuración de proxy inválida: verifica Host y Puerto."
+            )
+        }
         val socket: Socket = when {
-            !config.isConfigured || config.type == ProxyType.DIRECT -> {
+            config.type == ProxyType.DIRECT -> {
                 val raw = Socket()
                 raw.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
                 raw.soTimeout = READ_TIMEOUT_MS
@@ -300,6 +280,11 @@ object IpQualityClient {
         val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
         val ssl = factory.createSocket(raw, host, port, true) as SSLSocket
         ssl.soTimeout = READ_TIMEOUT_MS
+        // Verify the certificate actually belongs to the host we asked for;
+        // without this any valid cert for another domain would be accepted.
+        val params = ssl.sslParameters
+        params.endpointIdentificationAlgorithm = "HTTPS"
+        ssl.sslParameters = params
         ssl.startHandshake()
         return ssl
     }
@@ -378,3 +363,4 @@ object IpQualityClient {
         return buf
     }
 }
+

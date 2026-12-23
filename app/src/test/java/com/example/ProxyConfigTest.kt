@@ -25,6 +25,15 @@ class ProxyConfigTest {
     }
 
     @Test
+    fun httpsProxyWithMissingHostIsInvalidNotDirect() {
+        // Regression: the health check must treat this as invalid and refuse
+        // to connect, never as a direct profile.
+        val config = ProxyConfig(type = ProxyType.HTTPS, host = "", port = 443)
+        assertTrue(config.requiresProxy)
+        assertTrue(config.isInvalid)
+    }
+
+    @Test
     fun proxyWithMissingHostOrPortIsInvalidNotDirect() {
         val noHost = ProxyConfig(type = ProxyType.HTTP, host = "", port = 8080)
         val noPort = ProxyConfig(type = ProxyType.HTTPS, host = "proxy.example", port = 0)
@@ -36,3 +45,4 @@ class ProxyConfigTest {
         }
     }
 }
+

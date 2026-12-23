@@ -446,7 +446,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         var checkMyIpError: String? = null
         var isLoadingCheckMyIp = true
 
+        var healthJob: Job? = null
+
         fun publish(isFromCache: Boolean = false, timestamp: Long = System.currentTimeMillis()) {
+            // A cancelled (superseded) check must not publish over the newer
+            // report; its blocking socket reads ignore cancellation, so the
+            // guard has to live here, at publish time.
+            if (healthJob?.isCancelled == true) return
             val currentProfile = if (sessionHealthProfile?.id == profile.id) {
                 sessionHealthProfile ?: profile
             } else {
@@ -472,7 +478,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         publish()
 
-        activeHealthJobs[profile.id] = viewModelScope.launch {
+        healthJob = viewModelScope.launch {
             val fastJob = launch {
                 val res = IpQualityClient.fetch(profile.toProxyConfig())
                 isLoadingFast = false
@@ -499,7 +505,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             bgJob.join()
 
             val checkedAt = System.currentTimeMillis()
-            if (fastIp != null || checkMyIp != null) {
+            if (healthJob?.isCancelled != true && (fastIp != null || checkMyIp != null)) {
                 val bundle = CachedHealthBundle(
                     fastIp = fastIp,
                     fastError = fastError,
@@ -521,8 +527,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             }
+            if (healthJob?.isCancelled == true) return@launch
             publish(isFromCache = false, timestamp = checkedAt)
         }
+        activeHealthJobs[profile.id] = healthJob!!
     }
 
     fun dismissSessionHealth() {
@@ -664,4 +672,5 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 }
+
 

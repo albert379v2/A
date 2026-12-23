@@ -24,6 +24,14 @@ data class ProxyConfig(
     val isConfigured: Boolean
         get() = type != ProxyType.DIRECT && host.isNotBlank() && port in 1..65535
 
+    /** True when the profile asks for a proxy, even if host/port are missing or invalid. */
+    val requiresProxy: Boolean
+        get() = type != ProxyType.DIRECT
+
+    /** Proxy requested but unusable: must fail closed, never fall back to direct. */
+    val isInvalid: Boolean
+        get() = requiresProxy && !isConfigured
+
     fun summaryLabel(): String =
         if (!isConfigured) {
             "Directo"
@@ -156,3 +164,4 @@ data class ProxyConfig(
         }
     }
 }
+

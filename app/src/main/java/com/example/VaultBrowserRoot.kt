@@ -58,9 +58,20 @@ internal fun VaultBrowserRoot(
     val activeLiveState = activeTab?.let { uiState.liveStates[it.id] } ?: TabLiveState()
 
     // Do NOT auto-launch profiles on startup: GeckoView sessions start only when the user
-    // selects, restores, or creates a profile from the menu.
-    LaunchedEffect(uiState.activeTabId, uiState.showTabGrid) {
-        engineManager.setVisibleTab(uiState.activeTabId, uiState.showTabGrid)
+    // selects, restores, or creates a profile from the menu. The one
+    // exception is an already-launched active tab after an Activity
+    // recreation (theme/locale/font-scale change): the ViewModel survives
+    // but the new engine has no sessions, so re-ensure the active tab
+    // instead of leaving a blank page. ensureTabSession is idempotent
+    // and fail-closed for proxy profiles, so this is a no-op in normal
+    // composition and never loads a proxy tab direct.
+    LaunchedEffect(uiState.activeTabId, uiState.showTabGrid, uiState.launchedTabIds) {
+        val tabToEnsure = uiState.activeTabToEnsure
+        if (tabToEnsure != null) {
+            engineManager.ensureTabSession(tabToEnsure, activity, makeActive = true)
+        } else {
+            engineManager.setVisibleTab(uiState.activeTabId, uiState.showTabGrid)
+        }
     }
 
     LaunchedEffect(uiState.statusMessage) {
@@ -454,4 +465,5 @@ internal fun VaultBrowserRoot(
         }
     }
 }
+
 

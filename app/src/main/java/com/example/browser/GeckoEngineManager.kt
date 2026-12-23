@@ -1,6 +1,11 @@
 package com.example.browser
 
+import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.util.Log
 import android.graphics.Bitmap
 import android.view.View
@@ -26,7 +31,12 @@ import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.WebRequestError
+import org.mozilla.geckoview.WebResponse
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
 import java.net.URLEncoder
+import kotlin.concurrent.thread
 import kotlin.coroutines.resume
 
 /**
@@ -290,6 +300,22 @@ class GeckoEngineManager(
             proxyBridge.setActiveContextId(profile.contextId)
         }
 
+        val session = buildSession(profile, desktopMode = false)
+        addLiveTab(profile, activityContext, session)
+
+        // Load saved URL only after proxy_router & privacy WebExtension is
+        // installed; proxy profiles fail closed if installation failed.
+        loadUriFailClosed(
+            session = session,
+            contextId = profile.contextId,
+            url = profile.currentUrl,
+            requiresProxy = profile.toProxyConfig().requiresProxy,
+            stillValid = { liveTabs.containsKey(profile.id) }
+        )
+        applyVisibility()
+    }
+
+    private fun buildSession(profile: TabProfileEntity, desktopMode: Boolean): GeckoSession {
         val settingsBuilder = GeckoSessionSettings.Builder()
             .usePrivateMode(profile.isIncognito)
             .contextId(profile.contextId)
@@ -299,10 +325,21 @@ class GeckoEngineManager(
         if (resolvedUa.isNotBlank()) {
             settingsBuilder.userAgentOverride(resolvedUa)
         }
+        if (desktopMode) {
+            settingsBuilder.userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_DESKTOP)
+            settingsBuilder.viewportMode(GeckoSessionSettings.VIEWPORT_MODE_DESKTOP)
+        }
 
         val session = GeckoSession(settingsBuilder.build())
         attachDelegates(profile.id, session)
+        return session
+    }
 
+    private fun addLiveTab(
+        profile: TabProfileEntity,
+        activityContext: Context,
+        session: GeckoSession
+    ): LiveTabHolder {
         // Ensure runtime is initialized and WebExtension installed before opening session
         val rt = runtime
         proxyBridge.registerSession(session, profile)
@@ -333,17 +370,56 @@ class GeckoEngineManager(
                 )
             )
         }
+        return holder
+    }
 
-        // Load saved URL only after proxy_router & privacy WebExtension is
-        // installed; proxy profiles fail closed if installation failed.
-        loadUriFailClosed(
-            session = session,
-            contextId = profile.contextId,
-            url = profile.currentUrl,
-            requiresProxy = profile.toProxyConfig().requiresProxy,
-            stillValid = { liveTabs.containsKey(profile.id) }
-        )
-        applyVisibility()
+    /**
+     * Creates the session Gecko asked for via onNewSession
+     * (target="_blank" / window.open()) for an already-created child tab
+     * that shares the source profile's contextId and proxy. Gecko loads
+     * [uri] into the returned session itself, so this must NOT loadUri;
+     * it only registers the session (proxy rules + pending-load
+     * attribution) and completes [result]. Fail-closed: a proxy profile
+     * whose extension failed completes with null and nothing loads.
+     */
+    fun createWindowSession(
+        profile: TabProfileEntity,
+        sourceTabId: String,
+        activityContext: Context,
+        uri: String,
+        result: GeckoResult<GeckoSession>
+    ) {
+        val desktopMode = liveTabs[sourceTabId]?.session?.settings?.userAgentMode ==
+            GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+        val proceed = {
+            currentVisibleTabId = profile.id
+            isGridVisible = false
+            proxyBridge.setActiveContextId(profile.contextId)
+            val session = buildSession(profile, desktopMode)
+            addLiveTab(profile, activityContext, session)
+            // Attribute Gecko's upcoming load to this context before it
+            // starts, so the proxy router never has to guess the tab.
+            proxyBridge.expectLoad(profile.contextId, uri)
+            applyVisibility()
+            result.complete(session)
+        }
+        if (!profile.toProxyConfig().requiresProxy) {
+            proceed()
+            return
+        }
+        proxyBridge.whenReady { ready ->
+            if (ready) {
+                proceed()
+            } else {
+                listener.onProxyError(
+                    proxyBridge.extensionFailureMessage().ifBlank {
+                        "La extensión de proxy no está disponible. " +
+                            "La ventana nueva no se abrió para no exponer tu IP real."
+                    }
+                )
+                result.complete(null)
+            }
+        }
     }
 
     fun setVisibleTab(tabId: String?, showGrid: Boolean) {
@@ -553,11 +629,17 @@ class GeckoEngineManager(
         onGeckoCleared: (() -> Unit)? = null
     ) {
         val holder = liveTabs.remove(tabId) ?: return
-        proxyBridge.unregisterSession(holder.session, holder.contextId, wipeRules = clearContextStorage)
+        // Child tabs share the source contextId: while a sibling session
+        // is live, wiping the context would destroy its data and proxy
+        // rules, so the wipe is skipped (the caller also checks profile
+        // rows that are not currently live).
+        val siblingStillLive = liveTabs.values.any { it.contextId == holder.contextId }
+        val effectiveClear = clearContextStorage && !siblingStillLive
+        proxyBridge.unregisterSession(holder.session, holder.contextId, wipeRules = effectiveClear)
         containerLayout?.removeView(holder.geckoView)
         holder.geckoView.releaseSession()
         holder.session.close()
-        if (clearContextStorage) {
+        if (effectiveClear) {
             runtime.storageController.clearDataForSessionContext(holder.contextId)
             val flags = if (hasRemainingProfiles) {
                 StorageController.ClearFlags.ALL_CACHES
@@ -764,6 +846,38 @@ class GeckoEngineManager(
                 return GeckoResult.allow()
             }
 
+            override fun onNewSession(
+                session: GeckoSession,
+                uri: String
+            ): GeckoResult<GeckoSession>? {
+                // target="_blank" / window.open(). Only web schemes get a
+                // child tab; external schemes (tel:, intent:, market:...)
+                // are refused here instead of leaking the URL to another
+                // app that would connect direct.
+                val scheme = uri.substringBefore(':', "").lowercase()
+                if (scheme !in setOf("http", "https", "about", "data", "blob")) {
+                    listener.onStatusMessage(
+                        "Enlace externo no abierto para no salir del contenedor."
+                    )
+                    return null
+                }
+                // Fail closed before creating anything: a proxy tab whose
+                // extension failed must not spawn a window that loads
+                // direct. (Still installing is fine: createWindowSession
+                // waits for readiness before completing the result.)
+                val cfg = proxyBridge.getProxyConfigForSession(session)
+                if (cfg?.requiresProxy == true &&
+                    !proxyBridge.isExtensionReady() &&
+                    proxyBridge.extensionFailureMessage().isNotBlank()
+                ) {
+                    listener.onProxyError(proxyBridge.extensionFailureMessage())
+                    return null
+                }
+                val result = GeckoResult<GeckoSession>()
+                listener.onNewSessionRequested(tabId, uri, result)
+                return result
+            }
+
             override fun onLoadError(
                 session: GeckoSession,
                 uri: String?,
@@ -823,6 +937,10 @@ class GeckoEngineManager(
         }
 
         session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                handleExternalResponse(tabId, response)
+            }
+
             override fun onTitleChange(session: GeckoSession, title: String?) {
                 if (!title.isNullOrBlank()) {
                     listener.onTitleChanged(tabId, title)
@@ -929,8 +1047,112 @@ class GeckoEngineManager(
         }
     }
 
+    /**
+     * Downloads: Gecko already fetched the body through this session
+     * (i.e. through the tab's proxy), so saving [WebResponse.body]
+     * locally never makes a second, direct request. The system
+     * DownloadManager is deliberately NOT used: it would re-download
+     * outside the proxy and leak the real IP.
+     */
+    private fun handleExternalResponse(tabId: String, response: WebResponse) {
+        val scheme = response.uri.substringBefore(':', "").lowercase()
+        if (scheme !in setOf("http", "https", "blob", "data")) {
+            listener.onStatusMessage(
+                "Descarga no guardada: tipo de enlace externo no soportado."
+            )
+            runCatching { response.body?.close() }
+            return
+        }
+        val body = response.body
+        if (body == null) {
+            listener.onStatusMessage(
+                "La descarga no trajo contenido y no se reintentó fuera del proxy."
+            )
+            return
+        }
+        val headers = response.headers
+        val contentType = headers["content-type"] ?: headers["Content-Type"]
+        val fileName = downloadFileName(
+            contentDisposition = headers["content-disposition"]
+                ?: headers["Content-Disposition"],
+            uri = response.uri,
+            contentType = contentType
+        )
+        listener.onStatusMessage("Descargando $fileName…")
+        thread(name = "vaulttab-download", isDaemon = true) {
+            val savedLabel = runCatching {
+                saveDownloadBody(body, fileName, contentType)
+            }.onFailure { error ->
+                Log.e(TAG, "Download save failed for tab $tabId", error)
+            }.getOrNull()
+            runCatching { body.close() }
+            listener.onStatusMessage(
+                if (savedLabel != null) {
+                    "Descarga guardada: $savedLabel"
+                } else {
+                    "No se pudo guardar la descarga $fileName."
+                }
+            )
+        }
+    }
+
+    /** Streams [body] into Downloads; returns a user-facing label. */
+    private fun saveDownloadBody(
+        body: InputStream,
+        fileName: String,
+        contentType: String?
+    ): String {
+        val mimeType = contentType?.substringBefore(';')?.trim()
+            ?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = appContext.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri: Uri = resolver.insert(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
+            ) ?: error("MediaStore insert failed")
+            try {
+                val out = resolver.openOutputStream(uri)
+                    ?: error("MediaStore output stream unavailable")
+                out.use { body.copyTo(it) }
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw t
+            }
+            return fileName
+        }
+        // Pre-Android 10: app-specific Downloads dir, no permission needed
+        // and still no second network request.
+        val dir = (
+            appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                ?: File(appContext.filesDir, Environment.DIRECTORY_DOWNLOADS)
+            ).apply { mkdirs() }
+        var target = File(dir, fileName)
+        var counter = 1
+        while (target.exists()) {
+            val dot = fileName.lastIndexOf('.')
+            val renamed = if (dot > 0) {
+                fileName.substring(0, dot) + " ($counter)" + fileName.substring(dot)
+            } else {
+                "$fileName ($counter)"
+            }
+            target = File(dir, renamed)
+            counter++
+        }
+        FileOutputStream(target).use { body.copyTo(it) }
+        return target.name
+    }
+
     private val canGoBackMap = HashMap<String, Boolean>()
     private val canGoForwardMap = HashMap<String, Boolean>()
 }
+
 
 

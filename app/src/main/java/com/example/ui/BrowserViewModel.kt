@@ -208,6 +208,40 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /**
+     * Opens a child tab for target="_blank" / window.open(). The child
+     * shares the source profile's context and proxy (see
+     * TabProfileRepository.createChildTab) and becomes the active tab.
+     * [onCreated] receives null when the window must be refused (tab
+     * limit or source gone); the caller then completes the GeckoResult
+     * with null so nothing loads in a different profile.
+     */
+    fun openChildTab(
+        sourceTabId: String,
+        uri: String,
+        onCreated: (TabProfileEntity?) -> Unit
+    ) {
+        viewModelScope.launch {
+            val source = repository.getProfileById(sourceTabId)
+            if (source == null) {
+                onCreated(null)
+                return@launch
+            }
+            val child = repository.createChildTab(source, uri)
+            if (child == null) {
+                statusMessageFlow.value =
+                    getApplication<Application>().getString(R.string.tab_limit_reached)
+                onCreated(null)
+                return@launch
+            }
+            activeTabIdFlow.value = child.id
+            launchedTabIdsFlow.update { it + child.id }
+            showTabGridFlow.value = false
+            findInPageFlow.value = FindInPageState()
+            onCreated(child)
+        }
+    }
+
     fun openTabConfig(tab: TabProfileEntity) {
         editingTabFlow.value = tab
     }
@@ -588,7 +622,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun confirmCloseTab(
         tabId: String,
         wipeData: Boolean,
-        onClosed: (closed: TabProfileEntity, hasRemainingProfiles: Boolean) -> Unit
+        onClosed: (
+            closed: TabProfileEntity,
+            hasRemainingProfiles: Boolean,
+            contextStillUsed: Boolean
+        ) -> Unit
     ) {
         viewModelScope.launch {
             val closed = repository.closeTab(tabId, wipeData)
@@ -604,7 +642,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     showTabGridFlow.value = true
                 }
                 val hasRemainingProfiles = repository.getAllContextIds().isNotEmpty()
-                onClosed(closed, hasRemainingProfiles)
+                // Child tabs share the source contextId: wiping it while a
+                // sibling remains would destroy the sibling's session data
+                // and proxy rules, so the caller must skip the wipe then.
+                val contextStillUsed =
+                    repository.hasOtherProfileWithContext(closed.contextId, closed.id)
+                onClosed(closed, hasRemainingProfiles, contextStillUsed)
             }
         }
     }
@@ -624,7 +667,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun deleteArchivedProfile(
         tabId: String,
-        onDeleted: (deleted: TabProfileEntity, hasRemainingProfiles: Boolean) -> Unit
+        onDeleted: (
+            deleted: TabProfileEntity,
+            hasRemainingProfiles: Boolean,
+            contextStillUsed: Boolean
+        ) -> Unit
     ) {
         viewModelScope.launch {
             val deleted = repository.deleteArchivedProfile(tabId)
@@ -633,7 +680,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             liveStatesFlow.update { it - tabId }
             if (deleted != null) {
                 val hasRemainingProfiles = repository.getAllContextIds().isNotEmpty()
-                onDeleted(deleted, hasRemainingProfiles)
+                val contextStillUsed =
+                    repository.hasOtherProfileWithContext(deleted.contextId, deleted.id)
+                onDeleted(deleted, hasRemainingProfiles, contextStillUsed)
             }
         }
     }
@@ -672,5 +721,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 }
+
 
 

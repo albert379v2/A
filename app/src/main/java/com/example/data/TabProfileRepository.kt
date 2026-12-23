@@ -98,6 +98,43 @@ class TabProfileRepository(
         return profile
     }
 
+    /**
+     * Creates a child tab for target="_blank" / window.open(): a new tab
+     * row that SHARES the source profile's contextId, proxy and device /
+     * locale / timezone settings, so the new window keeps the same
+     * container, cookies and routing as its opener instead of falling
+     * into a different (possibly direct) profile. Only identity fields
+     * (id, slot, thumbnail directory) are new. Returns null at the tab
+     * limit; callers must then refuse the window, never reuse a tab from
+     * another profile.
+     */
+    suspend fun createChildTab(source: TabProfileEntity, initialUrl: String): TabProfileEntity? {
+        val openTabs = dao.getOpenTabsSync()
+        if (openTabs.size >= MAX_OPEN_TABS) return null
+
+        val nextSlot = suggestNextSlotNumber()
+        val tabId = "tab_$nextSlot"
+        val child = source.copy(
+            id = tabId,
+            slotNumber = nextSlot,
+            currentUrl = initialUrl.trim().ifEmpty { DEFAULT_HOME_URL },
+            pageTitle = if (source.isIncognito) "Incógnito · Nueva pestaña" else "Nueva pestaña",
+            profileDirName = tabId,
+            isOpen = true,
+            sortOrder = (openTabs.maxOfOrNull { it.sortOrder } ?: 0) + 1,
+            lastAccessedAt = System.currentTimeMillis(),
+            cachedHealthJson = "",
+            cachedHealthAt = 0L
+        )
+        storageManager.ensureProfileDirectory(child.profileDirName, child.contextId)
+        dao.upsert(child)
+        return child
+    }
+
+    /** True if another profile row still uses [contextId] (child tabs share it). */
+    suspend fun hasOtherProfileWithContext(contextId: String, excludeTabId: String): Boolean =
+        dao.getAllProfilesSync().any { it.id != excludeTabId && it.contextId == contextId }
+
     suspend fun updateNavigationState(
         tabId: String,
         url: String? = null,
@@ -261,3 +298,4 @@ class TabProfileRepository(
     fun getProfileDirectory(profileDirName: String): File =
         storageManager.getProfileDirectory(profileDirName)
 }
+

@@ -289,12 +289,16 @@ internal fun VaultBrowserRoot(
                         viewModel.openTabConfig(archived)
                     },
                     onDeleteArchived = { archived ->
-                        viewModel.deleteArchivedProfile(archived.id) { deleted, hasRemaining ->
-                            engineManager.clearContextStorageOnly(
-                                contextId = deleted.contextId,
-                                hasRemainingProfiles = hasRemaining
-                            ) {
-                                viewModel.purgeContextAfterGeckoClear(deleted.contextId, deleted.label)
+                        viewModel.deleteArchivedProfile(archived.id) { deleted, hasRemaining, contextStillUsed ->
+                            // A sibling child tab may share this contextId;
+                            // clearing it would wipe the sibling's data.
+                            if (!contextStillUsed) {
+                                engineManager.clearContextStorageOnly(
+                                    contextId = deleted.contextId,
+                                    hasRemainingProfiles = hasRemaining
+                                ) {
+                                    viewModel.purgeContextAfterGeckoClear(deleted.contextId, deleted.label)
+                                }
                             }
                         }
                     },
@@ -401,7 +405,7 @@ internal fun VaultBrowserRoot(
                 tab = tab,
                 onDismiss = { viewModel.dismissCloseTabConfirmation() },
                 onCloseAndKeepData = {
-                    viewModel.confirmCloseTab(tab.id, wipeData = false) { closed, hasRemaining ->
+                    viewModel.confirmCloseTab(tab.id, wipeData = false) { closed, hasRemaining, _ ->
                         engineManager.closeTabSession(
                             tabId = closed.id,
                             clearContextStorage = false,
@@ -410,13 +414,17 @@ internal fun VaultBrowserRoot(
                     }
                 },
                 onCloseAndWipeData = {
-                    viewModel.confirmCloseTab(tab.id, wipeData = true) { closed, hasRemaining ->
+                    viewModel.confirmCloseTab(tab.id, wipeData = true) { closed, hasRemaining, contextStillUsed ->
+                        // Child tabs share the source contextId: only wipe
+                        // the context when no sibling profile still uses it.
                         engineManager.closeTabSession(
                             tabId = closed.id,
-                            clearContextStorage = true,
+                            clearContextStorage = !contextStillUsed,
                             hasRemainingProfiles = hasRemaining
                         ) {
-                            viewModel.purgeContextAfterGeckoClear(closed.contextId, closed.label)
+                            if (!contextStillUsed) {
+                                viewModel.purgeContextAfterGeckoClear(closed.contextId, closed.label)
+                            }
                         }
                     }
                 }
@@ -446,3 +454,4 @@ internal fun VaultBrowserRoot(
         }
     }
 }
+

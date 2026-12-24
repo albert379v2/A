@@ -41,4 +41,27 @@ interface TabSessionListener {
 
     /** Long-press on a link and/or image; show the context menu. */
     fun onContextMenuRequest(request: ContextMenuRequest)
+
+    /**
+     * Gecko needs Android runtime permissions (camera, microphone,
+     * location) before a site permission can work. The implementer must
+     * request them and report through [callback] exactly once:
+     * grant() only if every permission was granted, reject() otherwise.
+     */
+    fun onAndroidPermissionsRequest(
+        permissions: Array<String>,
+        callback: GeckoSession.PermissionDelegate.Callback
+    )
+
+    /**
+     * A site asked for a permission (location, notifications, camera,
+     * microphone, ...). The implementer checks the remembered decision
+     * for the request's container+origin and either answers directly or
+     * shows the prompt. No answer = the site waits; dismissing the
+     * prompt denies (deny-by-default).
+     */
+    fun onSitePermissionRequest(request: SitePermissionRequest)
+
+    /** The page entered (true) or exited (false) DOM fullscreen. */
+    fun onFullScreenChanged(tabId: String, fullScreen: Boolean)
 }

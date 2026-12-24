@@ -38,7 +38,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val database = BrowserDatabase.getInstance(application)
     private val storageManager = ProfileStorageManager(application)
-    val repository = TabProfileRepository(database.tabProfileDao(), storageManager, database.historyDao())
+    val repository = TabProfileRepository(
+        database.tabProfileDao(),
+        storageManager,
+        database.historyDao(),
+        database.sitePermissionDao()
+    )
 
     private val activeTabIdFlow = MutableStateFlow<String?>(null)
     private val launchedTabIdsFlow = MutableStateFlow<Set<String>>(emptySet())
@@ -472,6 +477,35 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun consumeStatusMessage() {
         statusMessageFlow.value = null
+    }
+
+    /**
+     * Decisiones recordadas de permisos de sitio, por contenedor+origen.
+     * Null = sin decisión guardada: hay que preguntar (deny-by-default).
+     */
+    suspend fun storedSitePermissions(
+        contextId: String,
+        origin: String,
+        permissionKeys: List<String>
+    ): Map<String, Boolean?> = permissionKeys.associateWith { key ->
+        runCatching {
+            repository.storedSitePermission(contextId, origin, key)
+        }.getOrNull()
+    }
+
+    fun rememberSitePermissions(
+        contextId: String,
+        origin: String,
+        permissionKeys: List<String>,
+        allowed: Boolean
+    ) {
+        viewModelScope.launch {
+            permissionKeys.forEach { key ->
+                runCatching {
+                    repository.rememberSitePermission(contextId, origin, key, allowed)
+                }
+            }
+        }
     }
 
     /**

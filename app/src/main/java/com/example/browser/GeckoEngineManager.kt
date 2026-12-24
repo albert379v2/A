@@ -440,7 +440,7 @@ class GeckoEngineManager(
         }
 
         val session = GeckoSession(settingsBuilder.build())
-        attachDelegates(profile.id, session)
+        attachDelegates(profile.id, profile.contextId, session)
         return session
     }
 
@@ -525,6 +525,11 @@ class GeckoEngineManager(
                 result.complete(null)
             }
         )
+    }
+
+    /** Sale del fullscreen DOM de la pestaña (botón atrás en inmersivo). */
+    fun exitFullScreen(tabId: String) {
+        liveTabs[tabId]?.session?.exitFullScreen()
     }
 
     fun setVisibleTab(tabId: String?, showGrid: Boolean) {
@@ -636,7 +641,7 @@ class GeckoEngineManager(
             }
 
             val newSession = GeckoSession(settingsBuilder.build())
-            attachDelegates(updated.id, newSession)
+            attachDelegates(updated.id, updated.contextId, newSession)
             val rt = runtime
             proxyBridge.registerSession(newSession, updated)
             newSession.open(rt)
@@ -955,7 +960,7 @@ class GeckoEngineManager(
         }
     }
 
-    private fun attachDelegates(tabId: String, session: GeckoSession) {
+    private fun attachDelegates(tabId: String, contextId: String, session: GeckoSession) {
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLocationChange(
                 session: GeckoSession,
@@ -1115,6 +1120,10 @@ class GeckoEngineManager(
                 )
             }
 
+            override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
+                listener.onFullScreenChanged(tabId, fullScreen)
+            }
+
             override fun onTitleChange(session: GeckoSession, title: String?) {
                 if (!title.isNullOrBlank()) {
                     listener.onTitleChanged(tabId, title)
@@ -1213,10 +1222,122 @@ class GeckoEngineManager(
                 val cfg = proxyBridge.getProxyConfigForSession(session)
                 val isProxyChallenge = (prompt.authOptions.flags and
                     GeckoSession.PromptDelegate.AuthPrompt.AuthOptions.Flags.PROXY) != 0
-                if (isProxyChallenge && cfg != null && cfg.username.isNotBlank()) {
-                    return GeckoResult.fromValue(prompt.confirm(cfg.username, cfg.password))
+                if (isProxyChallenge) {
+                    // Credenciales del proxy del perfil: flujo existente,
+                    // nunca se muestran ni se mezclan con las del sitio.
+                    return if (cfg != null && cfg.username.isNotBlank()) {
+                        GeckoResult.fromValue(prompt.confirm(cfg.username, cfg.password))
+                    } else {
+                        GeckoResult.fromValue(prompt.dismiss())
+                    }
                 }
-                return GeckoResult.fromValue(prompt.dismiss())
+                // Basic Auth del sitio (HTTP 401): diálogo usuario/
+                // contraseña con el host visible. La contraseña no se
+                // guarda en disco; cancelar no autentica.
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                listener.onWebPrompt(WebPromptRequest.Auth(prompt, result))
+                return result
+            }
+        }
+
+        // Permisos de sitio: ubicación, notificaciones, cámara, micrófono.
+        // Deny-by-default y memoria por contenedor+origen (la revisa la
+        // Activity antes de mostrar el diálogo).
+        session.permissionDelegate = object : GeckoSession.PermissionDelegate {
+            override fun onAndroidPermissionsRequest(
+                session: GeckoSession,
+                permissions: Array<String>?,
+                callback: GeckoSession.PermissionDelegate.Callback
+            ) {
+                val requested = permissions?.filter { it.isNotBlank() }
+                    ?.toTypedArray() ?: emptyArray()
+                if (requested.isEmpty()) {
+                    callback.grant()
+                    return
+                }
+                listener.onAndroidPermissionsRequest(requested, callback)
+            }
+
+            override fun onContentPermissionRequest(
+                session: GeckoSession,
+                perm: GeckoSession.PermissionDelegate.ContentPermission
+            ): GeckoResult<Int> {
+                val valueAllow =
+                    GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                val valueDeny =
+                    GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                return when (SitePermissionRules.contentAction(perm.permission)) {
+                    ContentPermissionAction.ALLOW_SILENT ->
+                        GeckoResult.fromValue(valueAllow)
+                    ContentPermissionAction.DENY_SILENT ->
+                        GeckoResult.fromValue(valueDeny)
+                    ContentPermissionAction.PROMPT -> {
+                        val kind = SitePermissionRules
+                            .kindForContentPermission(perm.permission)
+                        val origin = SitePermissionRules.originOf(perm.uri)
+                        if (kind == null || origin == null) {
+                            GeckoResult.fromValue(valueDeny)
+                        } else {
+                            val result = GeckoResult<Int>()
+                            listener.onSitePermissionRequest(
+                                SitePermissionRequest(
+                                    tabId = tabId,
+                                    contextId = contextId,
+                                    origin = origin,
+                                    kinds = listOf(kind)
+                                ) { allowed, _ ->
+                                    result.complete(
+                                        if (allowed) valueAllow else valueDeny
+                                    )
+                                }
+                            )
+                            result
+                        }
+                    }
+                }
+            }
+
+            override fun onMediaPermissionRequest(
+                session: GeckoSession,
+                uri: String,
+                video: Array<GeckoSession.PermissionDelegate.MediaSource>?,
+                audio: Array<GeckoSession.PermissionDelegate.MediaSource>?,
+                callback: GeckoSession.PermissionDelegate.MediaCallback
+            ) {
+                val videoSources = video?.toList().orEmpty()
+                val audioSources = audio?.toList().orEmpty()
+                // Captura de pantalla no se ofrece: solo cámara/micrófono.
+                val cameraSource = videoSources.firstOrNull {
+                    it.source ==
+                        GeckoSession.PermissionDelegate.MediaSource.SOURCE_CAMERA
+                }
+                val micSource = audioSources.firstOrNull {
+                    it.source ==
+                        GeckoSession.PermissionDelegate.MediaSource.SOURCE_MICROPHONE
+                }
+                val kinds = buildList {
+                    if (cameraSource != null) add(SitePermissionKind.CAMERA)
+                    if (micSource != null) add(SitePermissionKind.MICROPHONE)
+                }
+                val origin = SitePermissionRules.originOf(uri)
+                if (kinds.isEmpty() || origin == null) {
+                    callback.reject()
+                    return
+                }
+                listener.onSitePermissionRequest(
+                    SitePermissionRequest(
+                        tabId = tabId,
+                        contextId = contextId,
+                        origin = origin,
+                        kinds = kinds
+                    ) { allowed, _ ->
+                        if (allowed) {
+                            callback.grant(cameraSource, micSource)
+                        } else {
+                            callback.reject()
+                        }
+                    }
+                )
             }
         }
     }

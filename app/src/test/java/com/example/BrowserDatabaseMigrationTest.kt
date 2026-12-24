@@ -17,9 +17,10 @@ import java.io.File
 
 /**
  * Migraciones seguras: sin fallback destructivo, los saltos conocidos
- * (2 -> 3 -> 4 -> 5) conservan los perfiles y un salto sin migración falla
- * sin borrar datos. La versión 2 fue la primera en el repo; la 3 agregó
- * timezoneOverride, la 4 el health cacheado y la 5 history_entries.
+ * (2 -> 3 -> 4 -> 5 -> 6) conservan los perfiles y un salto sin migración
+ * falla sin borrar datos. La versión 2 fue la primera en el repo; la 3
+ * agregó timezoneOverride, la 4 el health cacheado, la 5 history_entries
+ * y la 6 site_permissions.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -66,7 +67,7 @@ class BrowserDatabaseMigrationTest {
     @Test
     fun migrationsCoverKnownVersionsContiguously() {
         val jumps = BrowserDatabase.ALL_MIGRATIONS.map { it.startVersion to it.endVersion }
-        assertEquals(listOf(2 to 3, 3 to 4, 4 to 5), jumps)
+        assertEquals(listOf(2 to 3, 3 to 4, 4 to 5, 5 to 6), jumps)
     }
 
     @Test
@@ -143,6 +144,35 @@ class BrowserDatabaseMigrationTest {
             assertEquals(1, found.size)
             // Aislamiento: otro contenedor no ve esa entrada.
             assertTrue(db.historyDao().searchHistory("ctx-otro", "example", 10).isEmpty())
+            // La migración 5 -> 6 agregó site_permissions: la decisión es
+            // por contenedor+origen y no se filtra a otro perfil.
+            db.sitePermissionDao().upsert(
+                com.example.data.SitePermissionEntity(
+                    contextId = "ctx-1",
+                    origin = "https://example.com",
+                    permission = "geolocation",
+                    allowed = true,
+                    updatedAt = 1000L
+                )
+            )
+            assertEquals(
+                true,
+                db.sitePermissionDao().getAllowed(
+                    "ctx-1", "https://example.com", "geolocation"
+                )
+            )
+            assertEquals(
+                null,
+                db.sitePermissionDao().getAllowed(
+                    "ctx-otro", "https://example.com", "geolocation"
+                )
+            )
+            assertEquals(
+                null,
+                db.sitePermissionDao().getAllowed(
+                    "ctx-1", "https://otro.example", "geolocation"
+                )
+            )
         } finally {
             db.close()
         }

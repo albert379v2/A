@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.browser.ContextMenuRequest
+import com.example.browser.SitePermissionRequest
 import com.example.browser.GeckoEngineManager
 import com.example.browser.TabLiveState
 import com.example.browser.WebPromptRequest
@@ -44,6 +45,7 @@ import com.example.ui.components.CloseTabConfirmDialog
 import com.example.ui.components.NewTabSetupDialog
 import com.example.ui.components.RenameTabDialog
 import com.example.ui.components.SessionHealthDialog
+import com.example.ui.components.SitePermissionDialog
 import com.example.ui.components.TabConfigDialog
 import com.example.ui.components.TabManagerGridScreen
 import com.example.ui.components.WebPromptDialogHost
@@ -61,7 +63,11 @@ internal fun VaultBrowserRoot(
     activeWebPrompt: WebPromptRequest?,
     onWebPromptFinished: (WebPromptRequest) -> Unit,
     activeContextMenu: ContextMenuRequest? = null,
-    onContextMenuFinished: (ContextMenuRequest) -> Unit = {}
+    onContextMenuFinished: (ContextMenuRequest) -> Unit = {},
+    activeSitePermission: SitePermissionRequest? = null,
+    onSitePermissionDecision: (SitePermissionRequest, Boolean, Boolean) -> Unit =
+        { _, _, _ -> },
+    fullScreenTabId: String? = null
 ) {
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -71,6 +77,10 @@ internal fun VaultBrowserRoot(
     val historyEntries by viewModel.historyEntries.collectAsStateWithLifecycle()
     val activeTab = uiState.activeTab
     val activeLiveState = activeTab?.let { uiState.liveStates[it.id] } ?: TabLiveState()
+    // Fullscreen DOM de la pestaña visible: sin barra superior y con las
+    // barras del sistema ocultas (modo inmersivo en MainActivity).
+    val isFullScreen = fullScreenTabId != null &&
+        fullScreenTabId == uiState.activeTabId && !uiState.showTabGrid
 
     // Do NOT auto-launch profiles on startup: GeckoView sessions start only when the user
     // selects, restores, or creates a profile from the menu. The one
@@ -113,7 +123,9 @@ internal fun VaultBrowserRoot(
 
     // Handle system Back cleanly across modals, web prompts, find bar, tab grid, and browser history
     BackHandler(
-        enabled = activeContextMenu != null ||
+        enabled = isFullScreen ||
+            activeSitePermission != null ||
+            activeContextMenu != null ||
             activeWebPrompt != null ||
             sessionHealthReport != null ||
             historyProfile != null ||
@@ -126,6 +138,9 @@ internal fun VaultBrowserRoot(
             activeLiveState.canGoBack
     ) {
         when {
+            isFullScreen -> activeTab?.let { engineManager.exitFullScreen(it.id) }
+            activeSitePermission != null ->
+                onSitePermissionDecision(activeSitePermission, false, false)
             activeContextMenu != null -> onContextMenuFinished(activeContextMenu)
             activeWebPrompt != null -> {
                 activeWebPrompt.dismiss()
@@ -160,7 +175,7 @@ internal fun VaultBrowserRoot(
                 .fillMaxSize()
                 .navigationBarsPadding()
         ) {
-            if (!uiState.showTabGrid) {
+            if (!uiState.showTabGrid && !isFullScreen) {
                 BrowserTopBar(
                 activeTab = activeTab,
                 liveState = activeLiveState,
@@ -586,6 +601,15 @@ internal fun VaultBrowserRoot(
                         "Enlace externo no abierto para no salir del contenedor."
                     )
                 }
+            )
+        }
+
+        // Permiso de sitio (ubicación, cámara, micrófono, notificaciones):
+        // una vez / siempre / bloquear, recordado por contenedor+origen.
+        activeSitePermission?.let { request ->
+            SitePermissionDialog(
+                request = request,
+                onDecision = onSitePermissionDecision
             )
         }
 

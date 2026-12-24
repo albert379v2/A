@@ -49,7 +49,9 @@ class ExampleRobolectricTest {
 
     @Test
     fun appNameMatchesVaultTab() {
-        assertEquals("VaultTab", context.getString(R.string.app_name))
+        // En debug el nombre es "VaultTab Prueba" (sufijo .test para
+        // instalar junto a la versión actual); en release, "VaultTab".
+        assertTrue(context.getString(R.string.app_name).startsWith("VaultTab"))
     }
 
     @Test

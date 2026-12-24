@@ -425,6 +425,7 @@ class GeckoEngineManager(
             holder.session.reload()
             return
         }
+        lastKnownUrlByTab[tabId]?.let { proxyBridge.expectLoad(holder.contextId, it) }
         proxyBridge.requestSync()
         whenProxyRoutingReady(
             onReady = {
@@ -672,6 +673,10 @@ class GeckoEngineManager(
             navigate(holder.session)
             return
         }
+        // La URL destino del historial no se conoce de antemano; se
+        // registra la actual como respaldo y onLoadRequest registrará
+        // la destino exacta cuando Gecko la anuncie.
+        lastKnownUrlByTab[tabId]?.let { proxyBridge.expectLoad(holder.contextId, it) }
         proxyBridge.requestSync()
         whenProxyRoutingReady(
             onReady = {
@@ -1148,6 +1153,7 @@ class GeckoEngineManager(
                 hasUserGesture: Boolean
             ) {
                 if (!url.isNullOrBlank() && url != "about:blank") {
+                    lastKnownUrlByTab[tabId] = url
                     listener.onLocationChanged(tabId, url)
                 }
             }
@@ -1174,6 +1180,15 @@ class GeckoEngineManager(
                 session: GeckoSession,
                 request: GeckoSession.NavigationDelegate.LoadRequest
             ): GeckoResult<AllowOrDeny> {
+                // Atribución exacta de esta navegación a su contenedor:
+                // los clics en enlaces y las redirecciones no pasan por
+                // loadUriFailClosed, y sin registro dependían de que el
+                // vínculo tabId/cookieStore ya existiera en la extensión.
+                val scheme = request.uri.substringBefore(':', "").lowercase()
+                if (scheme == "http" || scheme == "https") {
+                    lastKnownUrlByTab[tabId] = request.uri
+                    proxyBridge.expectLoad(contextId, request.uri)
+                }
                 return GeckoResult.allow()
             }
 
@@ -1754,6 +1769,9 @@ class GeckoEngineManager(
 
     private val canGoBackMap = HashMap<String, Boolean>()
     private val canGoForwardMap = HashMap<String, Boolean>()
+
+    /** Última URL conocida por pestaña, para atribuir recargas e historial. */
+    private val lastKnownUrlByTab = HashMap<String, String>()
 }
 
 

@@ -110,6 +110,7 @@ fun BrowserTopBar(
     onShareLink: () -> Unit,
     onCopyLink: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenFingerprintMode: () -> Unit,
     onFindQueryChange: (String) -> Unit,
     onFindNext: () -> Unit,
     onFindPrevious: () -> Unit,
@@ -355,6 +356,10 @@ fun BrowserTopBar(
                             onOpenHistory = {
                                 menuExpanded = false
                                 onOpenHistory()
+                            },
+                            onOpenFingerprintMode = {
+                                menuExpanded = false
+                                onOpenFingerprintMode()
                             }
                         )
                     }
@@ -401,7 +406,8 @@ private fun ChromeOverflowMenu(
     onOpenFindInPage: () -> Unit,
     onShareLink: () -> Unit,
     onCopyLink: () -> Unit,
-    onOpenHistory: () -> Unit
+    onOpenHistory: () -> Unit,
+    onOpenFingerprintMode: () -> Unit
 ) {
     val proxySummary = activeTab?.toProxyConfig()?.let { cfg ->
         if (cfg.isConfigured) cfg.summaryLabel() else null
@@ -649,6 +655,24 @@ private fun ChromeOverflowMenu(
             },
             onClick = onOpenHistory,
             modifier = Modifier.testTag("menu_history")
+        )
+
+        DropdownMenuItem(
+            text = {
+                Text(
+                    text = stringResource(R.string.menu_fingerprint_mode),
+                    color = SlateTextPrimary
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.Shield,
+                    contentDescription = null,
+                    tint = SlateTextSecondary
+                )
+            },
+            onClick = onOpenFingerprintMode,
+            modifier = Modifier.testTag("menu_fingerprint_mode")
         )
 
         val currentUrl = liveState.url.ifBlank { activeTab?.currentUrl.orEmpty() }

@@ -316,9 +316,19 @@ class ExampleRobolectricTest {
         assertTrue(mismatchReport.canAlignWithIp)
         assertEquals("America/New_York", mismatchReport.recommendedTimezone)
         assertEquals(com.example.data.ProfileLocale.EN_US, mismatchReport.recommendedLocale)
-        assertEquals(80, mismatchReport.overallScore)
-        assertEquals(85, mismatchReport.ipScore)
-        assertEquals(72, mismatchReport.browserScore)
+        // Honest score: derived only from verified checks, never from
+        // checkmyip's own 80/85/72. Verified: vpn/dns/webrtc/blacklist/
+        // ip-cross GOOD, timezone/locale WARNING, fingerprint UNKNOWN
+        // -> 6/7 = 85 overall, IP subset 4/4 = 100, browser 2/3 = 66.
+        assertEquals(85, mismatchReport.overallScore)
+        assertEquals(100, mismatchReport.ipScore)
+        assertEquals(66, mismatchReport.browserScore)
+        assertEquals(7, mismatchReport.checksVerified)
+        assertEquals(8, mismatchReport.checksTotal)
+        assertEquals(
+            com.example.browser.IpCrossCheck.MATCH,
+            mismatchReport.ipCrossCheck
+        )
 
         val bundle = com.example.browser.CachedHealthBundle(
             fastIp = fastIp,

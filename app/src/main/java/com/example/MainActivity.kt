@@ -9,6 +9,7 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.browser.ContextMenuRequest
 import com.example.browser.GeckoEngineManager
 import com.example.browser.TabSessionListener
 import com.example.browser.WebPromptRequest
@@ -20,6 +21,7 @@ class MainActivity : ComponentActivity() {
     private val viewModel: BrowserViewModel by viewModels()
     private lateinit var engineManager: GeckoEngineManager
     private val webPromptQueue = mutableStateListOf<WebPromptRequest>()
+    private val contextMenuQueue = mutableStateListOf<ContextMenuRequest>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -86,6 +88,12 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                override fun onContextMenuRequest(request: ContextMenuRequest) {
+                    runOnUiThread {
+                        contextMenuQueue.add(request)
+                    }
+                }
+
                 override fun onStatusMessage(message: String) {
                     runOnUiThread {
                         viewModel.showStatusMessage(message)
@@ -98,6 +106,7 @@ class MainActivity : ComponentActivity() {
             VaultTabTheme {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 val activeWebPrompt = webPromptQueue.firstOrNull()
+                val activeContextMenu = contextMenuQueue.firstOrNull()
                 VaultBrowserRoot(
                     uiState = uiState,
                     engineManager = engineManager,
@@ -106,6 +115,10 @@ class MainActivity : ComponentActivity() {
                     activeWebPrompt = activeWebPrompt,
                     onWebPromptFinished = { prompt ->
                         webPromptQueue.remove(prompt)
+                    },
+                    activeContextMenu = activeContextMenu,
+                    onContextMenuFinished = { request ->
+                        contextMenuQueue.remove(request)
                     }
                 )
             }

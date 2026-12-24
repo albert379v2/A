@@ -38,4 +38,7 @@ interface TabSessionListener {
 
     /** User-facing status (e.g. download saved), shown as a snackbar. */
     fun onStatusMessage(message: String)
+
+    /** Long-press on a link and/or image; show the context menu. */
+    fun onContextMenuRequest(request: ContextMenuRequest)
 }

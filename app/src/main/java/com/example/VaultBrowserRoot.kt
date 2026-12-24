@@ -1,5 +1,9 @@
 package com.example
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -27,12 +31,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.browser.ContextMenuRequest
 import com.example.browser.GeckoEngineManager
 import com.example.browser.TabLiveState
 import com.example.browser.WebPromptRequest
 import com.example.ui.BrowserUiState
 import com.example.ui.BrowserViewModel
 import com.example.ui.components.BrowserTopBar
+import com.example.ui.components.ContextMenuDialog
 import com.example.ui.components.CloseTabConfirmDialog
 import com.example.ui.components.NewTabSetupDialog
 import com.example.ui.components.RenameTabDialog
@@ -52,7 +58,9 @@ internal fun VaultBrowserRoot(
     activity: ComponentActivity,
     viewModel: BrowserViewModel,
     activeWebPrompt: WebPromptRequest?,
-    onWebPromptFinished: (WebPromptRequest) -> Unit
+    onWebPromptFinished: (WebPromptRequest) -> Unit,
+    activeContextMenu: ContextMenuRequest? = null,
+    onContextMenuFinished: (ContextMenuRequest) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -101,7 +109,8 @@ internal fun VaultBrowserRoot(
 
     // Handle system Back cleanly across modals, web prompts, find bar, tab grid, and browser history
     BackHandler(
-        enabled = activeWebPrompt != null ||
+        enabled = activeContextMenu != null ||
+            activeWebPrompt != null ||
             sessionHealthReport != null ||
             uiState.editingTab != null ||
             uiState.renamingTab != null ||
@@ -112,6 +121,7 @@ internal fun VaultBrowserRoot(
             activeLiveState.canGoBack
     ) {
         when {
+            activeContextMenu != null -> onContextMenuFinished(activeContextMenu)
             activeWebPrompt != null -> {
                 activeWebPrompt.dismiss()
                 onWebPromptFinished(activeWebPrompt)
@@ -214,6 +224,29 @@ internal fun VaultBrowserRoot(
                 },
                 onOpenFindInPage = {
                     viewModel.openFindInPage()
+                },
+                onShareLink = {
+                    val url = activeLiveState.url.ifBlank { activeTab?.currentUrl.orEmpty() }
+                    if (url.startsWith("http://", true) || url.startsWith("https://", true)) {
+                        shareLink(activity, url, activeLiveState.title)
+                    } else {
+                        viewModel.showStatusMessage(
+                            activity.getString(R.string.no_link_to_share_msg)
+                        )
+                    }
+                },
+                onCopyLink = {
+                    val url = activeLiveState.url.ifBlank { activeTab?.currentUrl.orEmpty() }
+                    if (url.startsWith("http://", true) || url.startsWith("https://", true)) {
+                        copyToClipboard(activity, url)
+                        viewModel.showStatusMessage(
+                            activity.getString(R.string.link_copied_msg)
+                        )
+                    } else {
+                        viewModel.showStatusMessage(
+                            activity.getString(R.string.no_link_to_share_msg)
+                        )
+                    }
                 },
                 onFindQueryChange = { query ->
                     viewModel.updateFindQuery(query)
@@ -459,6 +492,70 @@ internal fun VaultBrowserRoot(
             )
         }
 
+        // Long-press context menu for links/images. Opening in another
+        // profile loads through that profile's own proxy and fail-closed
+        // gate; child tabs share the source container (PR #7 flow).
+        activeContextMenu?.let { request ->
+            val sourceTab = uiState.openTabs.firstOrNull { it.id == request.tabId }
+            val otherProfiles = (uiState.openTabs + uiState.archivedProfiles)
+                .filter { it.id != request.tabId && it.contextId != sourceTab?.contextId }
+            ContextMenuDialog(
+                request = request,
+                otherProfiles = otherProfiles,
+                onDismiss = { onContextMenuFinished(request) },
+                onOpenInChildTab = { uri ->
+                    onContextMenuFinished(request)
+                    viewModel.openChildTab(request.tabId, uri) { child ->
+                        if (child != null) {
+                            engineManager.ensureTabSession(child, activity, makeActive = true)
+                            engineManager.setVisibleTab(child.id, false)
+                        }
+                    }
+                },
+                onOpenInProfile = { profile, uri ->
+                    onContextMenuFinished(request)
+                    if (profile.isOpen) {
+                        viewModel.selectTab(profile.id)
+                        engineManager.ensureTabSession(profile, activity, makeActive = true)
+                        engineManager.setVisibleTab(profile.id, false)
+                        engineManager.loadUrl(profile.id, uri)
+                    } else {
+                        viewModel.restoreArchivedProfile(profile.id) { restored ->
+                            engineManager.ensureTabSession(restored, activity, makeActive = true)
+                            engineManager.setVisibleTab(restored.id, false)
+                            engineManager.loadUrl(restored.id, uri)
+                        }
+                    }
+                },
+                onCopyLink = { uri ->
+                    onContextMenuFinished(request)
+                    copyToClipboard(activity, uri)
+                    viewModel.showStatusMessage(activity.getString(R.string.link_copied_msg))
+                },
+                onShareLink = { uri ->
+                    onContextMenuFinished(request)
+                    shareLink(activity, uri, null)
+                },
+                onSaveImage = { uri ->
+                    onContextMenuFinished(request)
+                    engineManager.saveImage(request.tabId, uri, request.pageUri)
+                },
+                onCopyImageAddress = { uri ->
+                    onContextMenuFinished(request)
+                    copyToClipboard(activity, uri)
+                    viewModel.showStatusMessage(
+                        activity.getString(R.string.image_address_copied_msg)
+                    )
+                },
+                onExternalLinkRefused = {
+                    onContextMenuFinished(request)
+                    viewModel.showStatusMessage(
+                        "Enlace externo no abierto para no salir del contenedor."
+                    )
+                }
+            )
+        }
+
         // Native dark-theme prompts for <select> dropdowns, alerts, confirms, text/date/color inputs, and files
         activeWebPrompt?.let { prompt ->
             WebPromptDialogHost(
@@ -484,3 +581,23 @@ internal fun VaultBrowserRoot(
 }
 
 
+
+
+/** Explicit user action: share the URL they are looking at. */
+private fun shareLink(context: Context, url: String, title: String?) {
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, url)
+        if (!title.isNullOrBlank()) {
+            putExtra(Intent.EXTRA_SUBJECT, title)
+        }
+    }
+    context.startActivity(
+        Intent.createChooser(intent, context.getString(R.string.share_link_chooser))
+    )
+}
+
+private fun copyToClipboard(context: Context, text: String) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    clipboard.setPrimaryClip(ClipData.newPlainText("VaultTab", text))
+}

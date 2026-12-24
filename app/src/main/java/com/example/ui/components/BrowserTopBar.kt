@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AddBox
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.FindInPage
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Router
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Checkbox
@@ -104,6 +106,8 @@ fun BrowserTopBar(
     onClearTabData: () -> Unit,
     onToggleDesktopSite: () -> Unit,
     onOpenFindInPage: () -> Unit,
+    onShareLink: () -> Unit,
+    onCopyLink: () -> Unit,
     onFindQueryChange: (String) -> Unit,
     onFindNext: () -> Unit,
     onFindPrevious: () -> Unit,
@@ -337,6 +341,14 @@ fun BrowserTopBar(
                             onOpenFindInPage = {
                                 menuExpanded = false
                                 onOpenFindInPage()
+                            },
+                            onShareLink = {
+                                menuExpanded = false
+                                onShareLink()
+                            },
+                            onCopyLink = {
+                                menuExpanded = false
+                                onCopyLink()
                             }
                         )
                     }
@@ -380,7 +392,9 @@ private fun ChromeOverflowMenu(
     onRenameTab: () -> Unit,
     onClearTabData: () -> Unit,
     onToggleDesktopSite: () -> Unit,
-    onOpenFindInPage: () -> Unit
+    onOpenFindInPage: () -> Unit,
+    onShareLink: () -> Unit,
+    onCopyLink: () -> Unit
 ) {
     val proxySummary = activeTab?.toProxyConfig()?.let { cfg ->
         if (cfg.isConfigured) cfg.summaryLabel() else null
@@ -610,6 +624,48 @@ private fun ChromeOverflowMenu(
             },
             onClick = onOpenFindInPage,
             modifier = Modifier.testTag("menu_find_in_page")
+        )
+
+        val currentUrl = liveState.url.ifBlank { activeTab?.currentUrl.orEmpty() }
+        val hasShareableUrl = currentUrl.startsWith("http://", ignoreCase = true) ||
+            currentUrl.startsWith("https://", ignoreCase = true)
+
+        DropdownMenuItem(
+            text = {
+                Text(
+                    text = stringResource(R.string.menu_share_link),
+                    color = if (hasShareableUrl) SlateTextPrimary else SlateTextMuted
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.Share,
+                    contentDescription = null,
+                    tint = if (hasShareableUrl) SlateTextSecondary else SlateTextMuted
+                )
+            },
+            enabled = hasShareableUrl,
+            onClick = onShareLink,
+            modifier = Modifier.testTag("menu_share_link")
+        )
+
+        DropdownMenuItem(
+            text = {
+                Text(
+                    text = stringResource(R.string.menu_copy_link),
+                    color = if (hasShareableUrl) SlateTextPrimary else SlateTextMuted
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.ContentCopy,
+                    contentDescription = null,
+                    tint = if (hasShareableUrl) SlateTextSecondary else SlateTextMuted
+                )
+            },
+            enabled = hasShareableUrl,
+            onClick = onCopyLink,
+            modifier = Modifier.testTag("menu_copy_link")
         )
     }
 }

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Solo build debug: nombre distinto para distinguir la app de prueba
+     (applicationId con sufijo .test) de la instalada en el launcher. -->
+<resources>
+    <string name="app_name">VaultTab Prueba</string>
+</resources>

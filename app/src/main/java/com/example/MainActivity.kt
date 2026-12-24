@@ -277,24 +277,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                override fun onNewSessionRequested(
-                    sourceTabId: String,
-                    uri: String,
-                    result: org.mozilla.geckoview.GeckoResult<org.mozilla.geckoview.GeckoSession>
-                ) {
-                    // target="_blank" / window.open(): create a child tab
-                    // sharing the source profile (context + proxy) and hand
-                    // Gecko a fresh session for it. On refusal (tab limit)
-                    // complete with null so nothing loads elsewhere.
-                    viewModel.openChildTab(sourceTabId, uri) { child ->
-                        if (child == null) {
-                            result.complete(null)
-                        } else {
-                            engineManager.createWindowSession(child, sourceTabId, this@MainActivity, uri, result)
-                        }
-                    }
-                }
-
                 override fun onContextMenuRequest(request: ContextMenuRequest) {
                     runOnUiThread {
                         contextMenuQueue.add(request)
@@ -409,3 +391,4 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 }
+

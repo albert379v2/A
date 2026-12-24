@@ -45,18 +45,6 @@ interface HistoryDao {
     )
     fun observeHistory(contextId: String, limit: Int): Flow<List<HistoryEntryEntity>>
 
-    /** Solo coincidencias del contenedor pedido; nunca de otros perfiles. */
-    @Query(
-        "SELECT * FROM history_entries WHERE contextId = :contextId AND (" +
-            "title LIKE '%' || :query || '%' ESCAPE '\\' OR " +
-            "url LIKE '%' || :query || '%' ESCAPE '\\') " +
-            "ORDER BY visitedAt DESC LIMIT :limit"
-    )
-    suspend fun searchHistory(
-        contextId: String,
-        query: String,
-        limit: Int
-    ): List<HistoryEntryEntity>
 
     @Query(
         "SELECT * FROM history_entries WHERE contextId = :contextId AND url = :url LIMIT 1"
@@ -96,7 +84,6 @@ interface HistoryDao {
 /** Reglas puras del historial, probables sin Android. */
 object HistoryRules {
     const val MAX_ENTRIES_PER_PROFILE = 500
-    const val SUGGESTION_LIMIT = 6
 
     // onLocationChange puede dispararse varias veces seguidas para la
     // misma URL (redirecciones, fragmentos): dentro de esta ventana se
@@ -112,11 +99,4 @@ object HistoryRules {
     fun shouldCountVisit(lastVisitedAt: Long, now: Long): Boolean =
         now - lastVisitedAt >= BURST_WINDOW_MS
 
-    /** Escapa comodines LIKE para que la búsqueda sea literal. */
-    fun escapeLikeQuery(raw: String): String = buildString {
-        for (c in raw.trim()) {
-            if (c == '\\' || c == '%' || c == '_') append('\\')
-            append(c)
-        }
-    }
 }

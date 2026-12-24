@@ -5,6 +5,8 @@ import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.BrowserDatabase
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -140,10 +142,10 @@ class BrowserDatabaseMigrationTest {
                 )
             )
             assertTrue(rowId > 0)
-            val found = db.historyDao().searchHistory("ctx-1", "example", 10)
+            val found = db.historyDao().observeHistory("ctx-1", 10).first()
             assertEquals(1, found.size)
             // Aislamiento: otro contenedor no ve esa entrada.
-            assertTrue(db.historyDao().searchHistory("ctx-otro", "example", 10).isEmpty())
+            assertTrue(db.historyDao().observeHistory("ctx-otro", 10).first().isEmpty())
             // La migración 5 -> 6 agregó site_permissions: la decisión es
             // por contenedor+origen y no se filtra a otro perfil.
             db.sitePermissionDao().upsert(
@@ -206,5 +208,28 @@ class BrowserDatabaseMigrationTest {
         } finally {
             raw.close()
         }
+    }
+
+    @Test
+    fun cancellationIsNotADatabaseError() {
+        // La falsa alarma en dispositivo: cancelar una corrutina lanzaba
+        // "StandaloneCoroutine was cancelled" y, como CancellationException
+        // hereda de IllegalStateException, se mostraba el diálogo bloqueante
+        // de base de datos. La cancelación nunca cuenta como error de BD.
+        assertTrue(
+            !com.example.data.DatabaseErrorRules.isDatabaseError(
+                CancellationException("StandaloneCoroutine was cancelled")
+            )
+        )
+        assertTrue(
+            com.example.data.DatabaseErrorRules.isDatabaseError(
+                IllegalStateException("Room cannot verify the data integrity")
+            )
+        )
+        assertTrue(
+            !com.example.data.DatabaseErrorRules.isDatabaseError(
+                IllegalArgumentException("otro error")
+            )
+        )
     }
 }

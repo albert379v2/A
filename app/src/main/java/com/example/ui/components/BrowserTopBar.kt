@@ -74,7 +74,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.browser.TabLiveState
-import com.example.data.HistoryEntryEntity
 import com.example.data.TabProfileEntity
 import com.example.ui.FindInPageState
 import com.example.ui.theme.AmberProxy
@@ -111,9 +110,6 @@ fun BrowserTopBar(
     onShareLink: () -> Unit,
     onCopyLink: () -> Unit,
     onOpenHistory: () -> Unit,
-    historySuggestions: List<HistoryEntryEntity> = emptyList(),
-    onUrlInputChange: (String) -> Unit = {},
-    onSuggestionClick: (String) -> Unit = {},
     onFindQueryChange: (String) -> Unit,
     onFindNext: () -> Unit,
     onFindPrevious: () -> Unit,
@@ -215,10 +211,7 @@ fun BrowserTopBar(
                                 }
                                 BasicTextField(
                                     value = urlInput,
-                                    onValueChange = {
-                                        urlInput = it
-                                        onUrlInputChange(it)
-                                    },
+                                    onValueChange = { urlInput = it },
                                     singleLine = true,
                                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                                         fontSize = 15.sp,
@@ -232,7 +225,6 @@ fun BrowserTopBar(
                                     keyboardActions = KeyboardActions(
                                         onGo = {
                                             focusManager.clearFocus()
-                                            onUrlInputChange("")
                                             onSubmitUrl(urlInput)
                                         }
                                     ),
@@ -247,10 +239,7 @@ fun BrowserTopBar(
 
                             if (isFocused && urlInput.isNotEmpty()) {
                                 IconButton(
-                                    onClick = {
-                                        urlInput = ""
-                                        onUrlInputChange("")
-                                    },
+                                    onClick = { urlInput = "" },
                                     modifier = Modifier.size(28.dp)
                                 ) {
                                     Icon(
@@ -368,44 +357,6 @@ fun BrowserTopBar(
                                 onOpenHistory()
                             }
                         )
-                    }
-                }
-            }
-
-            // Sugerencias del historial de ESTE contenedor al teclear.
-            if (isFocused && historySuggestions.isNotEmpty() && urlInput != currentUrl) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                        .testTag("history_suggestions")
-                ) {
-                    historySuggestions.forEach { entry ->
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    focusManager.clearFocus()
-                                    onSuggestionClick(entry.url)
-                                }
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = entry.title.ifBlank { entry.url },
-                                color = SlateTextPrimary,
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = entry.url,
-                                color = SlateTextSecondary,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
                     }
                 }
             }

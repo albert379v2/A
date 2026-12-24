@@ -97,6 +97,8 @@ fun TabManagerGridScreen(
     onEditArchived: (TabProfileEntity) -> Unit,
     onDeleteArchived: (TabProfileEntity) -> Unit,
     onReturnToActiveTab: () -> Unit,
+    onOpenProxyBank: () -> Unit = {},
+    savedProxyCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val barrierInteractionSource = remember { MutableInteractionSource() }
@@ -200,6 +202,20 @@ fun TabManagerGridScreen(
                     }
                     Spacer(modifier = Modifier.width(4.dp))
                 }
+
+                TextButton(
+                    onClick = onOpenProxyBank,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("grid_proxy_bank_button")
+                ) {
+                    Text(
+                        text = "Banco de proxies ($savedProxyCount)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = AmberProxy
+                    )
+                }
+                Spacer(modifier = Modifier.width(4.dp))
 
                 FilledIconButton(
                     onClick = onCreateNewTab,

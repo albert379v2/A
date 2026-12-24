@@ -23,23 +23,24 @@ object DatabaseErrorRules {
 }
 
 /**
- * Base de datos de perfiles. La versión actual es la 6 y las migraciones
- * conocidas cubren 2 -> 3 -> 4 -> 5 -> 6 (la 2 fue la primera versión en el
- * repo; la 5 agregó history_entries, historial por contenedor, y la 6
- * site_permissions, decisiones de permisos por contenedor+origen).
+ * Base de datos de perfiles. La versión actual es la 7 y las migraciones
+ * conocidas cubren 2 -> 3 -> 4 -> 5 -> 6 -> 7 (la 2 fue la primera versión
+ * en el repo; la 5 agregó history_entries, historial por contenedor, la 6
+ * site_permissions, decisiones de permisos por contenedor+origen, y la 7
+ * saved_proxies, el banco de proxies reutilizables).
  *
  * NO se usa fallback destructivo: si un salto de esquema no tiene migración,
  * Room lanza IllegalStateException al abrir y los datos quedan intactos en
  * disco. La UI muestra ese error en vez de borrar perfiles y proxies.
  *
- * Cómo agregar la próxima migración (p. ej. 6 -> 7):
- * 1. Cambia la entidad y sube `version` a 7.
- * 2. Escribe MIGRATION_6_7 con el SQL que transforma el esquema 6 en el 7
+ * Cómo agregar la próxima migración (p. ej. 7 -> 8):
+ * 1. Cambia la entidad y sube `version` a 8.
+ * 2. Escribe MIGRATION_7_8 con el SQL que transforma el esquema 7 en el 8
  *    sin perder filas (ALTER TABLE ... ADD COLUMN ... DEFAULT ..., o
  *    recrear la tabla copiando datos si el cambio es mayor).
- * 3. Agrega MIGRATION_6_7 a [ALL_MIGRATIONS].
+ * 3. Agrega MIGRATION_7_8 a [ALL_MIGRATIONS].
  * 4. Compila: Room exporta el esquema nuevo a
- *    app/schemas/com.example.data.BrowserDatabase/7.json. El CI lo commitea
+ *    app/schemas/com.example.data.BrowserDatabase/8.json. El CI lo commitea
  *    automáticamente tras mergear a main (PR #14); no hay que compilar
  *    localmente.
  * 5. Agrega un caso en BrowserDatabaseMigrationTest que abra una base de la
@@ -49,15 +50,17 @@ object DatabaseErrorRules {
     entities = [
         TabProfileEntity::class,
         HistoryEntryEntity::class,
-        SitePermissionEntity::class
+        SitePermissionEntity::class,
+        SavedProxyEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = true
 )
 abstract class BrowserDatabase : RoomDatabase() {
     abstract fun tabProfileDao(): TabProfileDao
     abstract fun historyDao(): HistoryDao
     abstract fun sitePermissionDao(): SitePermissionDao
+    abstract fun proxyBankDao(): ProxyBankDao
 
     companion object {
         val MIGRATION_2_3 = object : Migration(2, 3) {
@@ -116,9 +119,29 @@ abstract class BrowserDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Banco de proxies reutilizables. Tabla nueva: perfiles,
+                // historial y permisos no se tocan.
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `saved_proxies` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`label` TEXT NOT NULL, `proxyType` TEXT NOT NULL, " +
+                        "`host` TEXT NOT NULL, `port` INTEGER NOT NULL, " +
+                        "`username` TEXT NOT NULL, `password` TEXT NOT NULL, " +
+                        "`createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                        "`index_saved_proxies_proxyType_host_port_username` " +
+                        "ON `saved_proxies` (`proxyType`, `host`, `port`, `username`)"
+                )
+            }
+        }
+
         /** Todas las migraciones conocidas, en orden. Sin fallback destructivo. */
         val ALL_MIGRATIONS: Array<Migration> =
-            arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+            arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
 
         @Volatile
         private var INSTANCE: BrowserDatabase? = null

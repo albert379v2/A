@@ -19,6 +19,7 @@ import com.example.data.NewTabProfileConfig
 import com.example.data.ProfileLocale
 import com.example.data.ProfileStorageManager
 import com.example.data.ProxyConfig
+import com.example.data.SavedProxyEntity
 import com.example.data.TabProfileEntity
 import com.example.data.TabProfileRepository
 import kotlinx.coroutines.CancellationException
@@ -44,7 +45,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         database.tabProfileDao(),
         storageManager,
         database.historyDao(),
-        database.sitePermissionDao()
+        database.sitePermissionDao(),
+        database.proxyBankDao()
     )
 
     private val activeTabIdFlow = MutableStateFlow<String?>(null)
@@ -81,6 +83,55 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val historyEntriesFlow = MutableStateFlow<List<HistoryEntryEntity>>(emptyList())
     val historyEntries: StateFlow<List<HistoryEntryEntity>> = historyEntriesFlow.asStateFlow()
     private var historyObserveJob: Job? = null
+
+    // Banco de proxies reutilizables (copias independientes de perfiles).
+    val savedProxies: StateFlow<List<SavedProxyEntity>> =
+        repository.savedProxies.guardDatabaseErrors().stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+    private val showProxyBankFlow = MutableStateFlow(false)
+    val showProxyBank: StateFlow<Boolean> = showProxyBankFlow.asStateFlow()
+
+    fun openProxyBank() {
+        showProxyBankFlow.value = true
+    }
+
+    fun dismissProxyBank() {
+        showProxyBankFlow.value = false
+    }
+
+    fun saveProxyToBank(entry: SavedProxyEntity, isEdit: Boolean) {
+        viewModelScope.launch {
+            val ok = if (isEdit) {
+                repository.updateSavedProxy(entry)
+            } else {
+                repository.addSavedProxy(entry)
+            }
+            statusMessageFlow.value = if (ok) {
+                "Proxy guardado en el banco"
+            } else {
+                "Ya existe ese proxy en el banco (mismo tipo, host, puerto y usuario)"
+            }
+        }
+    }
+
+    fun importProxiesToBank(entries: List<SavedProxyEntity>) {
+        viewModelScope.launch {
+            val inserted = repository.importSavedProxies(entries)
+            statusMessageFlow.value =
+                "Importados $inserted proxy(s) al banco"
+        }
+    }
+
+    fun deleteProxyFromBank(entry: SavedProxyEntity) {
+        viewModelScope.launch {
+            repository.deleteSavedProxy(entry.id)
+            statusMessageFlow.value =
+                "Proxy eliminado del banco; los perfiles que lo usan no se tocan"
+        }
+    }
 
     private val sessionHealthReportFlow = MutableStateFlow<SessionHealthReport?>(null)
     val sessionHealthReport: StateFlow<SessionHealthReport?> = sessionHealthReportFlow.asStateFlow()

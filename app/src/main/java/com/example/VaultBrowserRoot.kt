@@ -10,10 +10,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -72,6 +75,20 @@ internal fun VaultBrowserRoot(
         } else {
             engineManager.setVisibleTab(uiState.activeTabId, uiState.showTabGrid)
         }
+    }
+
+    // Error de base de datos (salto de esquema sin migración): diálogo
+    // bloqueante. Los datos siguen en disco; cerrar la app es la salida
+    // segura hasta actualizar a una versión con la migración.
+    uiState.databaseError?.let { error ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Base de datos no disponible") },
+            text = { Text(error) },
+            confirmButton = {
+                TextButton(onClick = { activity.finish() }) { Text("Cerrar") }
+            }
+        )
     }
 
     LaunchedEffect(uiState.statusMessage) {

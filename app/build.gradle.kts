@@ -78,6 +78,13 @@ android {
   }
 }
 
+// Room exporta el esquema de cada versión a app/schemas/.../<version>.json.
+// Esos JSON se commitean: son la referencia para escribir y probar la
+// próxima migración sin adivinar el esquema anterior.
+ksp {
+  arg("room.schemaLocation", "$projectDir/schemas")
+}
+
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
 // to match the convention used in Web projects.
 secrets {

@@ -20,7 +20,9 @@ import com.example.data.ProxyConfig
 import com.example.data.TabProfileEntity
 import com.example.data.TabProfileRepository
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,6 +51,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val findInPageFlow = MutableStateFlow(FindInPageState())
     private val statusMessageFlow = MutableStateFlow<String?>(null)
     private val initializedFlow = MutableStateFlow(false)
+    private val databaseErrorFlow = MutableStateFlow<String?>(null)
 
     // Serializes navigation persistence in event order: location/title
     // callbacks fire rapidly and each used to launch an unordered
@@ -80,7 +83,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val newTabSetupSlot: Int?,
         val findInPage: FindInPageState,
         val statusMessage: String?,
-        val initialized: Boolean
+        val initialized: Boolean,
+        val databaseError: String?
     )
 
     private val navigationSlicesFlow = combine(
@@ -95,7 +99,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         combine(editingTabFlow, renamingTabFlow, closingTabFlow, newTabSetupSlotFlow) { e, r, c, n ->
             Quad(e, r, c, n)
         },
-        combine(findInPageFlow, statusMessageFlow, initializedFlow) { f, s, i -> Triple(f, s, i) }
+        combine(findInPageFlow, statusMessageFlow, initializedFlow, databaseErrorFlow) { f, s, i, e ->
+            Quad(f, s, i, e)
+        }
     ) { dialogs, extras ->
         ModalSlices(
             editingTab = dialogs.first,
@@ -104,7 +110,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             newTabSetupSlot = dialogs.fourth,
             findInPage = extras.first,
             statusMessage = extras.second,
-            initialized = extras.third
+            initialized = extras.third,
+            databaseError = extras.fourth
         )
     }
 
@@ -115,9 +122,33 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val fourth: D
     )
 
+    // Sin fallback destructivo, un salto de esquema sin migración hace que
+    // Room lance IllegalStateException al abrir. Se captura aquí y en el
+    // init para mostrar un error visible: los datos quedan en disco, la app
+    // no crashea en bucle y nada se borra.
+    private fun <T> Flow<List<T>>.guardDatabaseErrors(): Flow<List<T>> = catch { e ->
+        if (e is IllegalStateException) {
+            onDatabaseError(e)
+            emit(emptyList())
+        } else {
+            throw e
+        }
+    }
+
+    private fun onDatabaseError(e: IllegalStateException) {
+        if (databaseErrorFlow.value == null) {
+            databaseErrorFlow.value =
+                "No se pudo abrir la base de datos de perfiles. " +
+                    "Tus perfiles y proxies NO se borraron: quedaron guardados en el dispositivo. " +
+                    "Actualiza la app a una versión que incluya la migración necesaria " +
+                    "y no borres los datos de la app.\n\nDetalle: ${e.message}"
+            initializedFlow.value = true
+        }
+    }
+
     val uiState: StateFlow<BrowserUiState> = combine(
-        repository.openTabs,
-        repository.archivedProfiles,
+        repository.openTabs.guardDatabaseErrors(),
+        repository.archivedProfiles.guardDatabaseErrors(),
         navigationSlicesFlow,
         modalSlicesFlow
     ) { openTabs, archived, nav, modal ->
@@ -136,7 +167,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             newTabSetupSuggestedSlot = modal.newTabSetupSlot,
             findInPage = modal.findInPage,
             statusMessage = modal.statusMessage,
-            isInitialized = modal.initialized
+            isInitialized = modal.initialized,
+            databaseError = modal.databaseError
         )
     }.stateIn(
         scope = viewModelScope,
@@ -146,7 +178,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         viewModelScope.launch {
-            val existingOpen = repository.loadExistingProfiles()
+            val existingOpen = try {
+                repository.loadExistingProfiles()
+            } catch (e: IllegalStateException) {
+                onDatabaseError(e)
+                return@launch
+            }
             val loadedThumbs = HashMap<String, Bitmap>()
             existingOpen.forEach { tab ->
                 repository.loadThumbnail(tab.profileDirName)?.let { bmp ->
@@ -734,6 +771,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 }
+
 
 
 

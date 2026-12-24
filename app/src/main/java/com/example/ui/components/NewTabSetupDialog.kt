@@ -61,6 +61,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.browser.ProxyAutodetectRules
 import com.example.browser.ProxyTestResult
 import com.example.browser.ProxyTester
 import com.example.data.DevicePreset
@@ -98,6 +99,7 @@ fun NewTabSetupDialog(
     var devicePreset by remember { mutableStateOf(DevicePreset.POCO_F3) }
     var customUa by remember { mutableStateOf("") }
     var locale by remember { mutableStateOf(ProfileLocale.ES_ES) }
+    var timezoneOverride by remember { mutableStateOf("") }
     var antiFingerprint by remember { mutableStateOf(true) }
     var blockWebRtc by remember { mutableStateOf(true) }
     var fingerprintSeed by remember { mutableIntStateOf(Random.nextInt(10000, 999999)) }
@@ -355,6 +357,24 @@ fun NewTabSetupDialog(
                     }
                 }
 
+                if (timezoneOverride.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Zona horaria alineada: $timezoneOverride",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CyberTeal,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { timezoneOverride = "" }) {
+                            Text("Usar sistema", style = MaterialTheme.typography.labelSmall, color = SlateTextSecondary)
+                        }
+                    }
+                }
+
                 HorizontalDivider(color = HairlineBorder.copy(alpha = 0.7f))
 
                 // 5. Per-Tab Proxy
@@ -558,6 +578,33 @@ fun NewTabSetupDialog(
                                 }
                             }
                         }
+
+                        AutodetectProxySection(
+                            proxyType = proxyType,
+                            host = host,
+                            portText = portText,
+                            username = username,
+                            password = password,
+                            testTag = "new_tab_autodetect_proxy_button",
+                            onParsedProxy = { parsed ->
+                                proxyType = parsed.type
+                                host = parsed.host
+                                portText = parsed.port.toString()
+                                username = parsed.username
+                                password = parsed.password
+                                validationError = null
+                            },
+                            onDetected = { detected ->
+                                val update = ProxyAutodetectRules.applyToForm(
+                                    currentTimezoneOverride = timezoneOverride,
+                                    currentLocale = locale,
+                                    detected = detected
+                                )
+                                timezoneOverride = update.timezoneOverride
+                                locale = update.locale
+                                update.message
+                            }
+                        )
                     }
                 }
 
@@ -595,6 +642,7 @@ fun NewTabSetupDialog(
                             devicePreset = devicePreset,
                             customUserAgent = customUa,
                             locale = locale,
+                            timezoneOverride = timezoneOverride.trim(),
                             antiFingerprint = antiFingerprint,
                             blockWebRtc = blockWebRtc,
                             proxyConfig = finalProxy,

@@ -86,6 +86,56 @@ object IpQualityClient {
         Result.failure(Exception(msg, err))
     }
 
+    /**
+     * Single exit lookup through the given proxy, for the profile form's
+     * "Autodetectar desde el proxy". Unlike [fetch] it takes one sample
+     * instead of a latency median, and it refuses direct or incomplete
+     * configs: autodetect must never query from the device's real IP.
+     */
+    suspend fun fetchExit(config: ProxyConfig): Result<DetectedProxyExit> =
+        withContext(Dispatchers.IO) {
+            if (!ProxyAutodetectRules.canAutodetect(config)) {
+                return@withContext Result.failure(
+                    IllegalStateException(
+                        "Completa el proxy (tipo, host y puerto) para autodetectar. " +
+                            "No se hizo ninguna conexión."
+                    )
+                )
+            }
+            val attempt = runCatching {
+                val body = httpGetViaProxy(
+                    config = config,
+                    host = "ipwho.is",
+                    port = 443,
+                    path = "/",
+                    useTls = true
+                )
+                val snap = parseIpWhoJson(body, latencyMs = 0L)
+                DetectedProxyExit(
+                    ip = snap.ip,
+                    country = snap.country,
+                    countryCode = snap.countryCode,
+                    city = snap.city,
+                    timezone = snap.timezone
+                )
+            }
+            attempt.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { err ->
+                    val msg = when (err) {
+                        is UnknownHostException ->
+                            "No se pudo resolver el host del proxy o del servicio IP."
+                        is SocketTimeoutException ->
+                            "Tiempo de espera agotado al consultar la salida por el proxy. " +
+                                "Verifica que el proxy esté activo."
+                        else -> err.localizedMessage?.take(140)
+                            ?: "No se pudo consultar la salida por el proxy."
+                    }
+                    Result.failure(Exception(msg, err))
+                }
+            )
+        }
+
     private fun parseIpWhoJson(body: String, latencyMs: Long): FastIpSnapshot {
         val json = JSONObject(body)
         if (json.has("success") && !json.optBoolean("success", true)) {

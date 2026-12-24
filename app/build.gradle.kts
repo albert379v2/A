@@ -84,6 +84,32 @@ android {
   }
 }
 
+// Robolectric descarga su jar de Android (android-all) desde Maven durante
+// los tests, fuera de Gradle y sin reintentos: una descarga caída en CI
+// tumba todos los tests Robolectric con un IOException en
+// MavenArtifactFetcher aunque el código esté bien. En vez de eso, Gradle
+// baja el jar como una dependencia normal (con su caché y reintentos) y los
+// tests corren offline contra esa copia local.
+val robolectricRuntime: Configuration by configurations.creating {
+  isTransitive = false
+}
+
+val robolectricJarDir = layout.buildDirectory.dir("robolectric-jars")
+
+val stageRobolectricRuntime by tasks.registering(Sync::class) {
+  from(robolectricRuntime)
+  into(robolectricJarDir)
+}
+
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+  inputs.files(stageRobolectricRuntime)
+  systemProperty("robolectric.offline", "true")
+  systemProperty(
+    "robolectric.dependency.dir",
+    robolectricJarDir.get().asFile.absolutePath,
+  )
+}
+
 // Room exporta el esquema de cada versión a app/schemas/.../<version>.json.
 // Esos JSON se commitean: son la referencia para escribir y probar la
 // próxima migración sin adivinar el esquema anterior.
@@ -154,6 +180,7 @@ dependencies {
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.robolectric)
+  robolectricRuntime(libs.robolectric.androidall)
   androidTestImplementation(platform(libs.androidx.compose.bom))
   androidTestImplementation(libs.androidx.compose.ui.test.junit4)
   androidTestImplementation(libs.androidx.espresso.core)

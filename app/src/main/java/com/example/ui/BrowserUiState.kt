@@ -26,7 +26,9 @@ data class BrowserUiState(
     val newTabSetupSuggestedSlot: Int? = null,
     val findInPage: FindInPageState = FindInPageState(),
     val statusMessage: String? = null,
-    val isInitialized: Boolean = false
+    val isInitialized: Boolean = false,
+    /** Error al abrir la base de datos (p. ej. salto de esquema sin migración). Los datos no se borraron. */
+    val databaseError: String? = null
 ) {
     val activeTab: TabProfileEntity?
         get() = activeTabId?.let { id -> openTabs.firstOrNull { it.id == id } }

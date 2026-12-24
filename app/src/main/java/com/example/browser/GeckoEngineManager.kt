@@ -1090,6 +1090,31 @@ class GeckoEngineManager(
                 handleExternalResponse(tabId, response)
             }
 
+            override fun onContextMenu(
+                session: GeckoSession,
+                screenX: Int,
+                screenY: Int,
+                element: GeckoSession.ContentDelegate.ContextElement
+            ) {
+                // Gecko fires this only for links and (nested) media, so
+                // native text selection is untouched. Anything without a
+                // link or image target gets no menu.
+                val linkUri = element.linkUri?.takeIf { it.isNotBlank() }
+                val imageUri = element.srcUri?.takeIf {
+                    it.isNotBlank() &&
+                        element.type == GeckoSession.ContentDelegate.ContextElement.TYPE_IMAGE
+                }
+                if (linkUri == null && imageUri == null) return
+                listener.onContextMenuRequest(
+                    ContextMenuRequest(
+                        tabId = tabId,
+                        linkUri = linkUri,
+                        imageUri = imageUri,
+                        pageUri = element.baseUri
+                    )
+                )
+            }
+
             override fun onTitleChange(session: GeckoSession, title: String?) {
                 if (!title.isNullOrBlank()) {
                     listener.onTitleChanged(tabId, title)
@@ -1243,6 +1268,107 @@ class GeckoEngineManager(
                 }
             )
         }
+    }
+
+    /**
+     * "Guardar imagen" from the context menu. The bytes are obtained
+     * without ever leaving the tab's container routing: a data: URI is
+     * decoded locally, an http(s) image is fetched through the
+     * profile's proxy socket (see ProxyResourceFetcher), and anything
+     * else (blob:, external schemes) is refused with a notice instead
+     * of downloading direct. Saved via the same Downloads path as
+     * onExternalResponse downloads.
+     */
+    fun saveImage(tabId: String, imageUri: String, pageUri: String?) {
+        val holder = liveTabs[tabId]
+        if (holder == null) {
+            listener.onStatusMessage("La pestaña ya no está abierta; imagen no guardada.")
+            return
+        }
+        when (imageSaveMode(imageUri)) {
+            ImageSaveMode.BLOCKED -> {
+                listener.onStatusMessage(
+                    "Esta imagen no se puede guardar sin salir del contenedor."
+                )
+                return
+            }
+            ImageSaveMode.DECODE_DATA_URI -> {
+                thread(name = "vaulttab-image-save", isDaemon = true) {
+                    val savedLabel = runCatching {
+                        val (bytes, contentType) = decodeDataUri(imageUri)
+                        val fileName = downloadFileName(null, null, contentType)
+                        saveDownloadBody(bytes.inputStream(), fileName, contentType)
+                    }.onFailure { error ->
+                        Log.e(TAG, "Data URI image save failed for tab $tabId", error)
+                    }.getOrNull()
+                    listener.onStatusMessage(
+                        if (savedLabel != null) {
+                            "Imagen guardada: $savedLabel"
+                        } else {
+                            "No se pudo guardar la imagen."
+                        }
+                    )
+                }
+            }
+            ImageSaveMode.FETCH_VIA_PROXY -> {
+                val config = proxyBridge.getProxyConfig(holder.contextId)
+                if (config == null) {
+                    // Unknown routing must never become a direct fetch.
+                    listener.onStatusMessage(
+                        "No se conoce la ruta de proxy de esta pestaña; imagen no guardada."
+                    )
+                    return
+                }
+                listener.onStatusMessage("Guardando imagen…")
+                thread(name = "vaulttab-image-save", isDaemon = true) {
+                    val result = runCatching {
+                        val fetched = ProxyResourceFetcher.fetch(config, imageUri, pageUri)
+                        val contentType = fetched.contentType
+                            ?.substringBefore(';')?.trim()?.lowercase()
+                        if (contentType != null && !contentType.startsWith("image/")) {
+                            // Likely a login/error page: no cookies are sent
+                            // with this fetch, and we never retry direct.
+                            throw IllegalStateException(
+                                "El servidor no devolvió una imagen " +
+                                    "(quizá requiere sesión iniciada)."
+                            )
+                        }
+                        val fileName = downloadFileName(null, fetched.finalUri, contentType)
+                        saveDownloadBody(
+                            fetched.bytes.inputStream(), fileName, contentType
+                        )
+                    }
+                    result.onFailure { error ->
+                        Log.e(TAG, "Image save failed for tab $tabId", error)
+                    }
+                    val savedLabel = result.getOrNull()
+                    listener.onStatusMessage(
+                        if (savedLabel != null) {
+                            "Imagen guardada: $savedLabel"
+                        } else {
+                            result.exceptionOrNull()?.message
+                                ?: "No se pudo guardar la imagen."
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun decodeDataUri(uri: String): Pair<ByteArray, String?> {
+        val comma = uri.indexOf(',')
+        require(comma > 0) { "data: URI sin datos" }
+        val meta = uri.substring(5, comma)
+        val contentType = meta.substringBefore(';').trim()
+            .takeIf { it.isNotBlank() } ?: "image/png"
+        val payload = uri.substring(comma + 1)
+        val bytes = if (meta.contains("base64", ignoreCase = true)) {
+            android.util.Base64.decode(payload, android.util.Base64.DEFAULT)
+        } else {
+            java.net.URLDecoder.decode(payload, "UTF-8").toByteArray(Charsets.UTF_8)
+        }
+        require(bytes.isNotEmpty()) { "data: URI vacía" }
+        return bytes to contentType
     }
 
     /** Streams [body] into Downloads; returns a user-facing label. */

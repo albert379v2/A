@@ -18,6 +18,12 @@
     <string name="menu_clear_tab_data">Limpiar datos de esta pestaña</string>
     <string name="menu_desktop_site">Sitio para computadoras</string>
     <string name="menu_find_in_page">Buscar en la página</string>
+    <string name="menu_share_link">Compartir enlace</string>
+    <string name="menu_copy_link">Copiar enlace</string>
+    <string name="share_link_chooser">Compartir enlace</string>
+    <string name="link_copied_msg">Enlace copiado</string>
+    <string name="image_address_copied_msg">Dirección de imagen copiada</string>
+    <string name="no_link_to_share_msg">Esta pestaña todavía no tiene un enlace para compartir.</string>
     <string name="find_in_page_hint">Buscar en la página…</string>
     <string name="cd_find_prev">Coincidencia anterior</string>
     <string name="cd_find_next">Siguiente coincidencia</string>

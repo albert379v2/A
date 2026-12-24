@@ -13,9 +13,6 @@ import android.graphics.Bitmap
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
-import com.example.data.FingerprintModeRules
-import com.example.data.FingerprintModeStore
-import com.example.data.FingerprintProtectionMode
 import com.example.data.ProxyConfig
 import com.example.data.TabProfileEntity
 import kotlinx.coroutines.Dispatchers
@@ -108,23 +105,12 @@ class GeckoEngineManager(
                         .build()
                     GeckoRuntime.create(appContext, settings).also { rt ->
                         sharedRuntime = rt
-                        appliedFingerprintMode = FingerprintModeStore.load(appContext)
-                        proxyBridge.fingerprintMode = appliedFingerprintMode
                         disableGeckoCanvasRandomization()
                         proxyBridge.install(rt)
                     }
                 }
             }
         }
-
-        /**
-         * Modo de protección de huella vigente en este proceso. Se lee
-         * una vez al crear el runtime: cambiarlo en ajustes aplica al
-         * reiniciar la app, nunca a mitad de una página cargada.
-         */
-        @Volatile
-        private var appliedFingerprintMode: FingerprintProtectionMode =
-            FingerprintProtectionMode.DEFAULT
 
         private fun disableGeckoCanvasRandomization() {
             synchronized(prefsLock) { prefsState = PrefsState.APPLYING }
@@ -201,25 +187,19 @@ class GeckoEngineManager(
         }
 
         private fun applyAntiLeakPrefs(attempt: Int) {
-            // Fingerprint prefs follow the global mode selector: CURRENT
-            // keeps the exact values the app applied before the selector
-            // (native protection off, canvas overrides disabled, existing
-            // per-profile protection in charge), NATIVE_GECKO turns on
-            // privacy.fingerprintingProtection with the existing
-            // protection gated off in ProxyBridgeManager, and NONE turns
-            // everything off as a comparison baseline. The modes are
-            // mutually exclusive and reversible from settings.
+            // Keep Incognito's zero-disk-persistence behavior while disabling Gecko's built-in
+            // random Canvas pixel scrambler (privacy.fingerprintingProtection.pbmode) so sites
+            // like Whoer do not flag "Canvas changed every draw" on incognito tabs.
             // The same call sets the anti-leak prefs (DoH off, remote SOCKS DNS,
             // HTTP/3 off, no proxy failover to direct). Proxy loads wait
             // for confirmation via whenAntiLeakPrefsReady; failures retry
             // with backoff instead of silently leaving the leaks open.
-            val nativePrefs = FingerprintModeRules.nativePrefs(appliedFingerprintMode)
             try {
                 GeckoPreferenceController.setGeckoPrefs(
                     listOf(
                         GeckoPreferenceController.SetGeckoPreference.setBoolPref(
                             "privacy.fingerprintingProtection.pbmode",
-                            nativePrefs.fingerprintingProtectionPbmode,
+                            false,
                             GeckoPreferenceController.PREF_BRANCH_USER
                         ),
                         GeckoPreferenceController.SetGeckoPreference.setBoolPref(
@@ -229,22 +209,22 @@ class GeckoEngineManager(
                         ),
                         GeckoPreferenceController.SetGeckoPreference.setBoolPref(
                             "privacy.fingerprintingProtection",
-                            nativePrefs.fingerprintingProtection,
+                            false,
                             GeckoPreferenceController.PREF_BRANCH_USER
                         ),
                         GeckoPreferenceController.SetGeckoPreference.setBoolPref(
                             "privacy.baselineFingerprintingProtection",
-                            nativePrefs.baselineFingerprintingProtection,
+                            false,
                             GeckoPreferenceController.PREF_BRANCH_USER
                         ),
                         GeckoPreferenceController.SetGeckoPreference.setStringPref(
                             "privacy.fingerprintingProtection.overrides",
-                            nativePrefs.overrides,
+                            "-CanvasRandomization,-CanvasImageExtractionPrompt,-CanvasExtractionBeforeUserInputIsBlocked,-CanvasExtractionFromThirdPartiesIsBlocked",
                             GeckoPreferenceController.PREF_BRANCH_USER
                         ),
                         GeckoPreferenceController.SetGeckoPreference.setStringPref(
                             "privacy.baselineFingerprintingProtection.overrides",
-                            nativePrefs.overrides,
+                            "-CanvasRandomization,-CanvasImageExtractionPrompt,-CanvasExtractionBeforeUserInputIsBlocked,-CanvasExtractionFromThirdPartiesIsBlocked",
                             GeckoPreferenceController.PREF_BRANCH_USER
                         ),
                         // Disable Mozilla DoH, enforce remote SOCKS DNS, and disable HTTP/3 (QUIC/UDP)

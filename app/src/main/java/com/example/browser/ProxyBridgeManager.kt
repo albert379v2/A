@@ -4,8 +4,6 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.example.data.DevicePreset
-import com.example.data.FingerprintModeRules
-import com.example.data.FingerprintProtectionMode
 import com.example.data.ProfileLocale
 import com.example.data.ProxyConfig
 import com.example.data.ProxyType
@@ -56,10 +54,7 @@ data class TabSpoofSpec(
     }
 
     companion object {
-        fun fromProfile(
-            profile: TabProfileEntity,
-            mode: FingerprintProtectionMode = FingerprintProtectionMode.DEFAULT
-        ): TabSpoofSpec {
+        fun fromProfile(profile: TabProfileEntity): TabSpoofSpec {
             val preset = profile.toDevicePreset()
             val locale = profile.toProfileLocale()
             val ua = profile.resolvedUserAgent()
@@ -76,10 +71,7 @@ data class TabSpoofSpec(
                 screenWidth = preset.screenWidth,
                 screenHeight = preset.screenHeight,
                 pixelRatio = preset.pixelRatio,
-                antiFingerprint = FingerprintModeRules.existingProtectionEnabled(
-                    mode,
-                    profile.antiFingerprint && preset != DevicePreset.NATIVE
-                ),
+                antiFingerprint = profile.antiFingerprint && preset != DevicePreset.NATIVE,
                 blockWebRtc = profile.blockWebRtc,
                 seed = profile.fingerprintSeed
             )
@@ -110,17 +102,6 @@ class ProxyBridgeManager {
             "No se pudo instalar la extensión de proxy. " +
                 "Las pestañas con proxy no se cargaron para no exponer tu IP real."
     }
-
-    /**
-     * Modo global de protección de huella vigente en este proceso.
-     * Lo fija GeckoEngineManager al crear el runtime, antes de
-     * instalar la extensión; cambiarlo en ajustes aplica al
-     * reiniciar la app. Solo enciende/apaga la protección existente,
-     * sin cambiar su lógica interna.
-     */
-    @Volatile
-    var fingerprintMode: FingerprintProtectionMode =
-        FingerprintProtectionMode.DEFAULT
 
     private val proxyConfigs = ConcurrentHashMap<String, ProxyConfig>()
     private val spoofSpecs = ConcurrentHashMap<String, TabSpoofSpec>()
@@ -420,7 +401,7 @@ class ProxyBridgeManager {
 
     fun registerSession(session: GeckoSession, profile: TabProfileEntity) {
         proxyConfigs[profile.contextId] = profile.toProxyConfig()
-        spoofSpecs[profile.contextId] = TabSpoofSpec.fromProfile(profile, fingerprintMode)
+        spoofSpecs[profile.contextId] = TabSpoofSpec.fromProfile(profile)
         synchronized(sessionToContext) {
             sessionToContext[session] = profile.contextId
         }
@@ -437,7 +418,7 @@ class ProxyBridgeManager {
         onResult: (CheckMyIpSnapshot?) -> Unit
     ) {
         proxyConfigs[probeContextId] = profile.toProxyConfig()
-        spoofSpecs[probeContextId] = TabSpoofSpec.fromProfile(profile, fingerprintMode)
+        spoofSpecs[probeContextId] = TabSpoofSpec.fromProfile(profile)
         pendingProbeContextId = probeContextId
         synchronized(sessionToContext) {
             sessionToContext[session] = probeContextId
@@ -488,7 +469,7 @@ class ProxyBridgeManager {
 
     fun updateProfileSpec(profile: TabProfileEntity) {
         proxyConfigs[profile.contextId] = profile.toProxyConfig()
-        spoofSpecs[profile.contextId] = TabSpoofSpec.fromProfile(profile, fingerprintMode)
+        spoofSpecs[profile.contextId] = TabSpoofSpec.fromProfile(profile)
         pushStateToExtension()
     }
 

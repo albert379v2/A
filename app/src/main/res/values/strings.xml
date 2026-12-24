@@ -21,7 +21,6 @@
     <string name="menu_share_link">Compartir enlace</string>
     <string name="menu_copy_link">Copiar enlace</string>
     <string name="menu_history">Historial</string>
-    <string name="menu_fingerprint_mode">Protección de huella</string>
     <string name="history_title">Historial de este perfil</string>
     <string name="history_empty">Todavía no hay visitas en este perfil.</string>
     <string name="history_clear">Borrar historial</string>

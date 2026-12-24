@@ -25,9 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -41,9 +39,7 @@ import com.example.browser.WebPromptRequest
 import com.example.ui.BrowserUiState
 import com.example.ui.BrowserViewModel
 import com.example.ui.components.BrowserTopBar
-import com.example.data.FingerprintModeStore
 import com.example.ui.components.ContextMenuDialog
-import com.example.ui.components.FingerprintModeDialog
 import com.example.ui.components.HistoryDialog
 import com.example.ui.components.CloseTabConfirmDialog
 import com.example.ui.components.NewTabSetupDialog
@@ -75,7 +71,6 @@ internal fun VaultBrowserRoot(
 ) {
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    var showFingerprintModeDialog by remember { mutableStateOf(false) }
     val sessionHealthReport by viewModel.sessionHealthReport.collectAsStateWithLifecycle()
     val historyProfile by viewModel.historyProfile.collectAsStateWithLifecycle()
     val historyEntries by viewModel.historyEntries.collectAsStateWithLifecycle()
@@ -113,23 +108,6 @@ internal fun VaultBrowserRoot(
             text = { Text(error) },
             confirmButton = {
                 TextButton(onClick = { activity.finish() }) { Text("Cerrar") }
-            }
-        )
-    }
-
-    if (showFingerprintModeDialog) {
-        FingerprintModeDialog(
-            currentMode = FingerprintModeStore.load(activity),
-            onDismiss = { showFingerprintModeDialog = false },
-            onSave = { mode ->
-                FingerprintModeStore.save(activity, mode)
-                showFingerprintModeDialog = false
-                scope.launch {
-                    snackbarHostState.showSnackbar(
-                        "Modo guardado. Cierra y vuelve a abrir la app " +
-                            "para aplicarlo; tus perfiles no se borran."
-                    )
-                }
             }
         )
     }
@@ -277,9 +255,6 @@ internal fun VaultBrowserRoot(
                 },
                 onOpenHistory = {
                     activeTab?.let { viewModel.openHistory(it) }
-                },
-                onOpenFingerprintMode = {
-                    showFingerprintModeDialog = true
                 },
                 onShareLink = {
                     val url = activeLiveState.url.ifBlank { activeTab?.currentUrl.orEmpty() }

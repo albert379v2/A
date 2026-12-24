@@ -202,6 +202,9 @@ fun SessionHealthDialog(
                     // Transparent note about saved cache vs live background scan
                     val savedLabel = SessionHealthEvaluator.formatCheckedTimeAgo(report.checkedAtMillis)
                     val sourceFooter = when {
+                        report.isStale ->
+                            "$savedLabel · Resultado desactualizado (más de 1 h): " +
+                                "pulsa Reanalizar para medir de nuevo."
                         report.isLoadingCheckMyIp ->
                             "Análisis rápido listo. Leyendo DNS, listas negras y huella desde checkmyip.com…"
                         report.checkMyIp != null && report.checkMyIp.hasUsefulData ->
@@ -320,7 +323,7 @@ private fun ScoreHeroCard(report: SessionHealthReport) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Puntuación de reputación",
+                    text = "Comprobaciones verificadas",
                     style = MaterialTheme.typography.labelLarge,
                     color = SlateTextSecondary
                 )
@@ -333,8 +336,9 @@ private fun ScoreHeroCard(report: SessionHealthReport) {
                 val badgeText = when {
                     report.isLoadingCheckMyIp -> "Leyendo 2º plano…"
                     report.isLoadingFast -> "Consultando IP…"
-                    report.checkMyIp?.hasUsefulData == true && report.isFromCache -> "checkmyip · guardado"
-                    report.checkMyIp?.hasUsefulData == true -> "checkmyip en vivo"
+                    report.isStale -> "Guardado · desactualizado"
+                    report.isFromCache -> "Resultado guardado"
+                    report.checkMyIp?.hasUsefulData == true -> "Medido ahora"
                     else -> "Solo análisis local"
                 }
                 Surface(
@@ -397,7 +401,7 @@ private fun ScoreHeroCard(report: SessionHealthReport) {
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = if (report.isLoadingFast && report.fastIp == null && report.checkMyIp == null) {
+                        text = if (report.checksVerified == 0) {
                             "--"
                         } else {
                             report.overallScore.toString()
@@ -416,16 +420,27 @@ private fun ScoreHeroCard(report: SessionHealthReport) {
                 }
             }
 
+            if (report.checksTotal > 0) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "${report.checksVerified}/${report.checksTotal} comprobaciones " +
+                        "con veredicto · el resto quedó sin verificar y no cuenta",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SlateTextMuted,
+                    textAlign = TextAlign.Center
+                )
+            }
+
             Spacer(modifier = Modifier.height(16.dp))
 
             ScoreProgressBar(
-                title = "Reputación de la IP",
+                title = "IP y red (verificado)",
                 score = report.ipScore,
                 label = report.ipLabel
             )
             Spacer(modifier = Modifier.height(10.dp))
             ScoreProgressBar(
-                title = "Reputación del navegador",
+                title = "Navegador (verificado)",
                 score = report.browserScore,
                 label = report.browserLabel
             )
@@ -588,7 +603,13 @@ private fun IpSummaryCard(report: SessionHealthReport) {
             if (report.fastIp?.latencyMs ?: 0L > 0L) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Latencia: ${report.fastIp?.latencyMs} ms · ${report.fastIp?.source}" +
+                    text = "Latencia: ${report.fastIp?.latencyMs} ms" +
+                        (if ((report.fastIp?.latencySampleCount ?: 1) > 1) {
+                            " (mediana de ${report.fastIp?.latencySampleCount})"
+                        } else {
+                            " (1 muestra)"
+                        }) +
+                        " · ${report.fastIp?.source}" +
                         (report.checkMyIp?.ipv6?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
                     style = MaterialTheme.typography.labelSmall,
                     color = SlateTextMuted

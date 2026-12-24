@@ -12,6 +12,51 @@ import kotlin.math.abs
 
 object SessionHealthEvaluator {
 
+    /** Cached health older than this is shown as stale, never as fresh. */
+    const val CACHE_TTL_MS: Long = 60L * 60L * 1000L
+
+    fun isStale(checkedAtMillis: Long, nowMillis: Long = System.currentTimeMillis()): Boolean =
+        checkedAtMillis <= 0L || nowMillis - checkedAtMillis > CACHE_TTL_MS
+
+    /**
+     * Honest score: only checks with a real verdict count
+     * (GOOD = 1, WARNING = 0.5, BAD = 0). UNKNOWN checks are excluded from
+     * the average but reported separately as unverified, so a report with
+     * little data cannot look precise. Returns null when nothing was
+     * verified. No third-party score is blended in.
+     */
+    fun scoreFromChecks(checks: List<SessionCheckItem>): Int? {
+        val verified = checks.filter { it.status != CheckStatus.UNKNOWN }
+        if (verified.isEmpty()) return null
+        val points = verified.sumOf {
+            when (it.status) {
+                CheckStatus.GOOD -> 1.0
+                CheckStatus.WARNING -> 0.5
+                else -> 0.0
+            }
+        }
+        return ((points / verified.size) * 100).toInt().coerceIn(0, 100)
+    }
+
+    /** Cross-check the two independent egress-IP sources. */
+    fun crossCheckIps(fastIp: String?, checkMyIp: String?): IpCrossCheck {
+        val a = fastIp?.trim()?.lowercase(Locale.US).orEmpty()
+        val b = checkMyIp?.trim()?.lowercase(Locale.US).orEmpty()
+        return when {
+            a.isEmpty() || b.isEmpty() -> IpCrossCheck.UNVERIFIED
+            a == b -> IpCrossCheck.MATCH
+            else -> IpCrossCheck.MISMATCH
+        }
+    }
+
+    fun medianLatencyMs(samples: List<Long>): Long {
+        if (samples.isEmpty()) return 0L
+        val sorted = samples.sorted()
+        val mid = sorted.size / 2
+        return if (sorted.size % 2 == 1) sorted[mid]
+        else (sorted[mid - 1] + sorted[mid]) / 2
+    }
+
     fun scoreLabel(score: Int): String = when {
         score >= 85 -> "Excelente"
         score >= 75 -> "Buena"
@@ -110,42 +155,6 @@ object SessionHealthEvaluator {
         val needsTzAlign = ipTz != null && !tzMatches
         val needsLocaleAlign = recLocale != null && !localeMatches
 
-        // Local IP score
-        var localIpScore = when {
-            fastIp == null -> 50
-            fastIp.isProxy == true -> 60
-            fastIp.isHosting == true -> 78
-            fastIp.isMobile == true -> 95
-            fastIp.isHosting == false -> 92
-            else -> 82
-        }
-        if (proxyConfig.isConfigured && fastIp != null && fastIp.isProxy == false && fastIp.isHosting == false) {
-            localIpScore = localIpScore.coerceAtLeast(90)
-        }
-
-        // Local browser score
-        var localBrowserScore = 100
-        if (!tzMatches) localBrowserScore -= 16
-        if (!localeMatches && fastIp != null) localBrowserScore -= 10
-        if (!profile.blockWebRtc) localBrowserScore -= 12
-        if (!profile.antiFingerprint && profile.toDevicePreset() != DevicePreset.NATIVE) {
-            localBrowserScore -= 8
-        }
-        localBrowserScore = localBrowserScore.coerceIn(15, 100)
-
-        // Blend with checkmyip real scores when available: prefer exact checkmyip values
-        val resolvedIpScore = checkMyIp?.ipScore ?: localIpScore
-        val resolvedBrowserScore = if (checkMyIp?.browserScore != null) {
-            checkMyIp.browserScore
-        } else {
-            localBrowserScore
-        }
-        val resolvedOverall = if (checkMyIp?.overallScore != null) {
-            checkMyIp.overallScore
-        } else {
-            ((resolvedIpScore * 0.55) + (resolvedBrowserScore * 0.45)).toInt().coerceIn(0, 100)
-        }
-
         val checks = buildList {
             // 1. VPN / Proxy
             val vpnRaw = checkMyIp?.vpnProxyStatus
@@ -159,7 +168,7 @@ object SessionHealthEvaluator {
                             id = "vpn_proxy",
                             title = "VPN o proxy",
                             statusLabel = if (clean) "No detectado" else vpnRaw.take(32),
-                            detail = if (clean) "Sin señales públicas de VPN, proxy ni Tor" else "Detectado por checkmyip.com",
+                            detail = if (clean) "Según checkmyip: sin señales públicas de VPN, proxy ni Tor" else "Detectado según checkmyip.com",
                             status = if (clean) CheckStatus.GOOD else CheckStatus.WARNING
                         )
                     )
@@ -171,7 +180,7 @@ object SessionHealthEvaluator {
                             id = "vpn_proxy",
                             title = "Tipo de IP / Proxy",
                             statusLabel = fastIp.connectionTypeLabel,
-                            detail = fastIp.isp.ifBlank { "Proveedor consultado vía ${fastIp.source}" },
+                            detail = listOf(fastIp.isp, "según ${fastIp.source}").filter { it.isNotBlank() }.joinToString(" · "),
                             status = when {
                                 flagged -> CheckStatus.WARNING
                                 fastIp.isHosting == true -> CheckStatus.WARNING
@@ -202,7 +211,7 @@ object SessionHealthEvaluator {
                             id = "dns_leak",
                             title = "Fuga de DNS",
                             statusLabel = if (ok) "Sin fuga" else dnsRaw.take(32),
-                            detail = if (ok) "Solo respondieron resolutores de la red esperada" else "Revisa DNS remoto / proxy",
+                            detail = if (ok) "Según checkmyip: solo respondieron resolutores de la red esperada" else "Según checkmyip hay fuga; revisa DNS remoto / proxy",
                             status = if (ok) CheckStatus.GOOD else CheckStatus.BAD
                         )
                     }
@@ -234,17 +243,18 @@ object SessionHealthEvaluator {
                         SessionCheckItem(
                             id = "webrtc",
                             title = "Fuga de WebRTC",
-                            statusLabel = if (disabled) "Protegido" else webrtcRaw.take(32),
-                            detail = webrtcRaw,
+                            statusLabel = if (disabled) "Sin fuga (según checkmyip)" else webrtcRaw.take(32),
+                            detail = "Según checkmyip: $webrtcRaw",
                             status = if (disabled) CheckStatus.GOOD else CheckStatus.BAD
                         )
                     }
                     profile.blockWebRtc -> SessionCheckItem(
                         id = "webrtc",
                         title = "Fuga de WebRTC",
-                        statusLabel = "Bloqueado",
-                        detail = "WebRTC desactivado por el aislamiento del perfil",
-                        status = CheckStatus.GOOD
+                        statusLabel = "Bloqueado en ajustes (sin verificar)",
+                        detail = "El bloqueo está activado en el perfil, pero ninguna " +
+                            "prueba lo confirmó en esta sesión",
+                        status = CheckStatus.UNKNOWN
                     )
                     else -> SessionCheckItem(
                         id = "webrtc",
@@ -268,7 +278,7 @@ object SessionHealthEvaluator {
                             id = "blacklists",
                             title = "Listas negras",
                             statusLabel = if (clean) "Limpia" else blRaw.take(32),
-                            detail = if (clean) "Sin reportes en las listas verificadas por checkmyip" else blRaw,
+                            detail = if (clean) "Según checkmyip: sin reportes en las listas que revisa" else "Según checkmyip: $blRaw",
                             status = if (clean) CheckStatus.GOOD else CheckStatus.BAD
                         )
                     }
@@ -334,7 +344,43 @@ object SessionHealthEvaluator {
                 )
             }
 
-            // 7. Fingerprint summary
+            // 7. Cross-check of the two independent egress-IP sources.
+            // A mismatch can mean rotating egress, but it can also mean the
+            // two requests left through different routes: surface it, never
+            // average it away.
+            val cross = crossCheckIps(fastIp?.ip, checkMyIp?.ip)
+            add(
+                when (cross) {
+                    IpCrossCheck.MATCH -> SessionCheckItem(
+                        id = "ip_cross",
+                        title = "IP verificada en dos fuentes",
+                        statusLabel = "Coinciden",
+                        detail = "ipwho.is y checkmyip vieron la misma IP de salida (${fastIp?.ip})",
+                        status = CheckStatus.GOOD
+                    )
+                    IpCrossCheck.MISMATCH -> SessionCheckItem(
+                        id = "ip_cross",
+                        title = "IP verificada en dos fuentes",
+                        statusLabel = "IPs distintas",
+                        detail = "ipwho.is vio ${fastIp?.ip} y checkmyip vio ${checkMyIp?.ip}: " +
+                            "posible egress rotativo o rutas distintas; reanaliza para confirmar",
+                        status = CheckStatus.WARNING
+                    )
+                    IpCrossCheck.UNVERIFIED -> SessionCheckItem(
+                        id = "ip_cross",
+                        title = "IP verificada en dos fuentes",
+                        statusLabel = "No verificado",
+                        detail = when {
+                            isLoadingFast || isLoadingCheckMyIp -> "Esperando ambas fuentes…"
+                            fastIp == null -> "Falta la fuente ipwho.is; no se puede cruzar"
+                            else -> "Falta la fuente checkmyip; no se puede cruzar"
+                        },
+                        status = CheckStatus.UNKNOWN
+                    )
+                }
+            )
+
+            // 8. Fingerprint summary
             val preset = profile.toDevicePreset()
             val fpBits = checkMyIp?.fingerprintBits
             add(
@@ -352,10 +398,20 @@ object SessionHealthEvaluator {
                         } else {
                             "Usando huella real de GeckoView en este dispositivo"
                         },
-                    status = if (profile.antiFingerprint) CheckStatus.GOOD else CheckStatus.UNKNOWN
+                    status = CheckStatus.UNKNOWN
                 )
             )
         }
+
+        // Scores derive only from the checks above (see scoreFromChecks).
+        // checkmyip's own scores are third-party estimates and are no
+        // longer presented as this app's verdict.
+        val ipCheckIds = setOf("vpn_proxy", "dns_leak", "blacklists", "ip_cross")
+        val browserCheckIds = setOf("webrtc", "timezone", "locale")
+        val resolvedOverall = scoreFromChecks(checks)
+        val resolvedIpScore = scoreFromChecks(checks.filter { it.id in ipCheckIds })
+        val resolvedBrowserScore = scoreFromChecks(checks.filter { it.id in browserCheckIds })
+        val checksVerified = checks.count { it.status != CheckStatus.UNKNOWN }
 
         return SessionHealthReport(
             profileId = profile.id,
@@ -375,22 +431,23 @@ object SessionHealthEvaluator {
             checkMyIp = checkMyIp,
             effectiveTimezone = effectiveTz,
             effectiveLocale = profile.localeCode,
-            overallScore = resolvedOverall,
-            overallLabel = checkMyIp?.overallLabel?.takeIf { it.isNotBlank() }
-                ?: scoreLabel(resolvedOverall),
-            ipScore = resolvedIpScore,
-            ipLabel = checkMyIp?.ipLabel?.takeIf { it.isNotBlank() }
-                ?: scoreLabel(resolvedIpScore),
-            browserScore = resolvedBrowserScore,
-            browserLabel = checkMyIp?.browserLabel?.takeIf { it.isNotBlank() }
-                ?: scoreLabel(resolvedBrowserScore),
+            overallScore = resolvedOverall ?: 0,
+            overallLabel = resolvedOverall?.let { scoreLabel(it) } ?: "Sin datos",
+            ipScore = resolvedIpScore ?: 0,
+            ipLabel = resolvedIpScore?.let { scoreLabel(it) } ?: "Sin datos",
+            browserScore = resolvedBrowserScore ?: 0,
+            browserLabel = resolvedBrowserScore?.let { scoreLabel(it) } ?: "Sin datos",
             checks = checks,
             recommendedTimezone = ipTz?.takeIf { needsTzAlign },
             recommendedLocale = recLocale?.takeIf { needsLocaleAlign },
             tzMismatchLabel = tzMismatchLabel,
             canAlignWithIp = needsTzAlign || needsLocaleAlign,
             checkedAtMillis = checkedAtMillis,
-            isFromCache = isFromCache
+            isFromCache = isFromCache,
+            checksVerified = checksVerified,
+            checksTotal = checks.size,
+            isStale = isFromCache && isStale(checkedAtMillis),
+            ipCrossCheck = crossCheckIps(fastIp?.ip, checkMyIp?.ip)
         )
     }
 

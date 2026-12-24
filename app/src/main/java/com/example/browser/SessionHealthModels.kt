@@ -31,7 +31,9 @@ data class FastIpSnapshot(
     val isProxy: Boolean? = null,
     val isMobile: Boolean? = null,
     val latencyMs: Long = 0L,
-    val source: String = ""
+    val source: String = "",
+    /** Number of timed requests behind [latencyMs] (median when > 1). */
+    val latencySampleCount: Int = 1
 ) {
     val locationLabel: String
         get() = listOf(city, country).filter { it.isNotBlank() }.joinToString(", ")
@@ -81,6 +83,13 @@ data class CheckMyIpSnapshot(
             !dnsLeakStatus.isNullOrBlank()
 }
 
+/** Whether the two independent IP sources agree on the public egress IP. */
+enum class IpCrossCheck {
+    MATCH,
+    MISMATCH,
+    UNVERIFIED
+}
+
 data class SessionHealthReport(
     val profileId: String,
     val profileLabel: String,
@@ -107,7 +116,13 @@ data class SessionHealthReport(
     val tzMismatchLabel: String? = null,
     val canAlignWithIp: Boolean = false,
     val checkedAtMillis: Long = System.currentTimeMillis(),
-    val isFromCache: Boolean = false
+    val isFromCache: Boolean = false,
+    /** Checks with a real verdict (GOOD/WARNING/BAD); UNKNOWN is excluded. */
+    val checksVerified: Int = 0,
+    val checksTotal: Int = 0,
+    /** Cached report older than the TTL: must not read as freshly measured. */
+    val isStale: Boolean = false,
+    val ipCrossCheck: IpCrossCheck = IpCrossCheck.UNVERIFIED
 )
 
 data class CachedHealthBundle(
@@ -136,6 +151,7 @@ data class CachedHealthBundle(
                 f.isMobile?.let { put("isMobile", it) }
                 put("latencyMs", f.latencyMs)
                 put("source", f.source)
+                put("latencySampleCount", f.latencySampleCount)
             })
         }
         checkMyIp?.let { c ->
@@ -190,7 +206,8 @@ data class CachedHealthBundle(
                         isProxy = if (f.has("isProxy")) f.optBoolean("isProxy") else null,
                         isMobile = if (f.has("isMobile")) f.optBoolean("isMobile") else null,
                         latencyMs = f.optLong("latencyMs", 0L),
-                        source = f.optString("source")
+                        source = f.optString("source"),
+                        latencySampleCount = f.optInt("latencySampleCount", 1).coerceAtLeast(1)
                     )
                 }
                 val chkObj = root.optJSONObject("checkMyIp")

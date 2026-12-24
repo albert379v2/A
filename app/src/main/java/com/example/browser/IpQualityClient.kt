@@ -37,19 +37,42 @@ object IpQualityClient {
                 )
             )
         }
-        val startMs = System.currentTimeMillis()
         // HTTPS only: ip-api.com's free endpoint is HTTP-only, so it is no
         // longer used; ipwho.is serves the same data over TLS.
-        val ipWhoResult = runCatching {
-            val body = httpGetViaProxy(
-                config = config,
-                host = "ipwho.is",
-                port = 443,
-                path = "/",
-                useTls = true
-            )
-            parseIpWhoJson(body, System.currentTimeMillis() - startMs)
+        // Latency is the median of up to 3 timed requests through the same
+        // proxy route; the first successful snapshot is the one reported.
+        // Extra samples that fail are ignored rather than failing the check.
+        var snapshot: FastIpSnapshot? = null
+        val latencies = mutableListOf<Long>()
+        var firstError: Throwable? = null
+        repeat(3) {
+            val startMs = System.currentTimeMillis()
+            val attempt = runCatching {
+                val body = httpGetViaProxy(
+                    config = config,
+                    host = "ipwho.is",
+                    port = 443,
+                    path = "/",
+                    useTls = true
+                )
+                parseIpWhoJson(body, System.currentTimeMillis() - startMs)
+            }
+            attempt.onSuccess { snap ->
+                latencies.add(System.currentTimeMillis() - startMs)
+                if (snapshot == null) snapshot = snap
+            }.onFailure { err ->
+                if (firstError == null) firstError = err
+            }
+            if (snapshot == null) return@repeat
         }
+        val ipWhoResult = snapshot?.let { snap ->
+            Result.success(
+                snap.copy(
+                    latencyMs = SessionHealthEvaluator.medianLatencyMs(latencies),
+                    latencySampleCount = latencies.size
+                )
+            )
+        } ?: Result.failure(firstError ?: IllegalStateException("Sin respuesta de ipwho.is"))
         if (ipWhoResult.isSuccess) {
             return@withContext ipWhoResult
         }

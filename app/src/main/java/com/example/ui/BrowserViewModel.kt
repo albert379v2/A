@@ -509,8 +509,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /**
-     * Automatically runs a single silent background health check the first time a profile
-     * is started (when no cached snapshot exists in Room). Subsequent opens reuse the cache.
+     * Runs a single background health check the first time a profile is
+     * started (when no cached snapshot exists in Room). It is announced
+     * with a snackbar: the check sends diagnostic traffic through the
+     * profile's own proxy, and the user should know it happened.
+     * Subsequent opens reuse the cache (marked stale past its TTL).
      */
     fun ensureInitialHealthCheckIfNeeded(
         profile: TabProfileEntity,
@@ -520,6 +523,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (autoCheckedProfileIds.contains(profile.id)) return
         if (activeHealthJobs[profile.id]?.isActive == true) return
         autoCheckedProfileIds.add(profile.id)
+        statusMessageFlow.value =
+            "Verificando la IP de \"${profile.label}\" por su proxy (diagnóstico inicial)…"
         launchHealthCheck(profile = profile, openDialog = false, runBackgroundCheck = runBackgroundCheck)
     }
 

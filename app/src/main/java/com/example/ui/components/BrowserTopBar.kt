@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.FindInPage
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
@@ -73,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.browser.TabLiveState
+import com.example.data.HistoryEntryEntity
 import com.example.data.TabProfileEntity
 import com.example.ui.FindInPageState
 import com.example.ui.theme.AmberProxy
@@ -108,6 +110,10 @@ fun BrowserTopBar(
     onOpenFindInPage: () -> Unit,
     onShareLink: () -> Unit,
     onCopyLink: () -> Unit,
+    onOpenHistory: () -> Unit,
+    historySuggestions: List<HistoryEntryEntity> = emptyList(),
+    onUrlInputChange: (String) -> Unit = {},
+    onSuggestionClick: (String) -> Unit = {},
     onFindQueryChange: (String) -> Unit,
     onFindNext: () -> Unit,
     onFindPrevious: () -> Unit,
@@ -209,7 +215,10 @@ fun BrowserTopBar(
                                 }
                                 BasicTextField(
                                     value = urlInput,
-                                    onValueChange = { urlInput = it },
+                                    onValueChange = {
+                                        urlInput = it
+                                        onUrlInputChange(it)
+                                    },
                                     singleLine = true,
                                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                                         fontSize = 15.sp,
@@ -223,6 +232,7 @@ fun BrowserTopBar(
                                     keyboardActions = KeyboardActions(
                                         onGo = {
                                             focusManager.clearFocus()
+                                            onUrlInputChange("")
                                             onSubmitUrl(urlInput)
                                         }
                                     ),
@@ -237,7 +247,10 @@ fun BrowserTopBar(
 
                             if (isFocused && urlInput.isNotEmpty()) {
                                 IconButton(
-                                    onClick = { urlInput = "" },
+                                    onClick = {
+                                        urlInput = ""
+                                        onUrlInputChange("")
+                                    },
                                     modifier = Modifier.size(28.dp)
                                 ) {
                                     Icon(
@@ -349,8 +362,50 @@ fun BrowserTopBar(
                             onCopyLink = {
                                 menuExpanded = false
                                 onCopyLink()
+                            },
+                            onOpenHistory = {
+                                menuExpanded = false
+                                onOpenHistory()
                             }
                         )
+                    }
+                }
+            }
+
+            // Sugerencias del historial de ESTE contenedor al teclear.
+            if (isFocused && historySuggestions.isNotEmpty() && urlInput != currentUrl) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .testTag("history_suggestions")
+                ) {
+                    historySuggestions.forEach { entry ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    focusManager.clearFocus()
+                                    onSuggestionClick(entry.url)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = entry.title.ifBlank { entry.url },
+                                color = SlateTextPrimary,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = entry.url,
+                                color = SlateTextSecondary,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
@@ -394,7 +449,8 @@ private fun ChromeOverflowMenu(
     onToggleDesktopSite: () -> Unit,
     onOpenFindInPage: () -> Unit,
     onShareLink: () -> Unit,
-    onCopyLink: () -> Unit
+    onCopyLink: () -> Unit,
+    onOpenHistory: () -> Unit
 ) {
     val proxySummary = activeTab?.toProxyConfig()?.let { cfg ->
         if (cfg.isConfigured) cfg.summaryLabel() else null
@@ -624,6 +680,24 @@ private fun ChromeOverflowMenu(
             },
             onClick = onOpenFindInPage,
             modifier = Modifier.testTag("menu_find_in_page")
+        )
+
+        DropdownMenuItem(
+            text = {
+                Text(
+                    text = stringResource(R.string.menu_history),
+                    color = SlateTextPrimary
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.History,
+                    contentDescription = null,
+                    tint = SlateTextSecondary
+                )
+            },
+            onClick = onOpenHistory,
+            modifier = Modifier.testTag("menu_history")
         )
 
         val currentUrl = liveState.url.ifBlank { activeTab?.currentUrl.orEmpty() }

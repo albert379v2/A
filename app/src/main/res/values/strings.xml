@@ -20,6 +20,14 @@
     <string name="menu_find_in_page">Buscar en la página</string>
     <string name="menu_share_link">Compartir enlace</string>
     <string name="menu_copy_link">Copiar enlace</string>
+    <string name="menu_history">Historial</string>
+    <string name="history_title">Historial de este perfil</string>
+    <string name="history_empty">Todavía no hay visitas en este perfil.</string>
+    <string name="history_clear">Borrar historial</string>
+    <string name="history_clear_title">¿Borrar el historial?</string>
+    <string name="history_clear_body">Se borrará todo el historial del contenedor "%1$s". No afecta a otros perfiles.</string>
+    <string name="history_delete_entry">Borrar entrada</string>
+    <string name="history_close">Cerrar</string>
     <string name="share_link_chooser">Compartir enlace</string>
     <string name="link_copied_msg">Enlace copiado</string>
     <string name="image_address_copied_msg">Dirección de imagen copiada</string>

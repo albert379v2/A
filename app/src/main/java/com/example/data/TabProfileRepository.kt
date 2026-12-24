@@ -6,7 +6,8 @@ import java.io.File
 
 class TabProfileRepository(
     private val dao: TabProfileDao,
-    val storageManager: ProfileStorageManager
+    val storageManager: ProfileStorageManager,
+    private val historyDao: HistoryDao
 ) {
     companion object {
         const val MAX_OPEN_TABS = 10
@@ -230,6 +231,11 @@ class TabProfileRepository(
     suspend fun closeTab(tabId: String, wipeData: Boolean): TabProfileEntity? {
         val profile = dao.getProfileById(tabId) ?: return null
         if (wipeData) {
+            // El historial es del contenedor: solo se borra si ninguna
+            // pestaña hermana sigue usando ese contextId.
+            if (!hasOtherProfileWithContext(profile.contextId, profile.id)) {
+                historyDao.deleteByContext(profile.contextId)
+            }
             dao.deleteById(tabId)
             storageManager.deleteProfileDirectory(profile.profileDirName)
         } else {
@@ -255,6 +261,9 @@ class TabProfileRepository(
 
     suspend fun deleteArchivedProfile(tabId: String): TabProfileEntity? {
         val profile = dao.getProfileById(tabId) ?: return null
+        if (!hasOtherProfileWithContext(profile.contextId, profile.id)) {
+            historyDao.deleteByContext(profile.contextId)
+        }
         dao.deleteById(tabId)
         storageManager.deleteProfileDirectory(profile.profileDirName)
         return profile
@@ -279,6 +288,81 @@ class TabProfileRepository(
 
     suspend fun clearTabTransientFiles(profileDirName: String, contextId: String) {
         storageManager.clearProfileTransientData(profileDirName, contextId)
+    }
+
+    // --- Historial por contenedor ---------------------------------------
+    // Clave de aislamiento: contextId. Las pestañas hijas comparten
+    // contenedor con su origen, así que comparten historial; perfiles
+    // distintos jamás ven el historial de otro. También se registra en
+    // perfiles incógnito (contenedor aislado que recuerda su estado para
+    // identificarlo), con borrado fácil desde el menú Historial.
+
+    fun observeHistory(contextId: String): Flow<List<HistoryEntryEntity>> =
+        historyDao.observeHistory(contextId, HistoryRules.MAX_ENTRIES_PER_PROFILE)
+
+    suspend fun searchHistory(contextId: String, rawQuery: String): List<HistoryEntryEntity> {
+        val query = HistoryRules.escapeLikeQuery(rawQuery)
+        if (query.isEmpty()) return emptyList()
+        return historyDao.searchHistory(contextId, query, HistoryRules.SUGGESTION_LIMIT)
+    }
+
+    /**
+     * Registra una visita http(s) sin duplicar la URL: si ya existe en el
+     * contenedor actualiza fecha/título y suma visita solo fuera de la
+     * ventana de ráfaga. Debe llamarse serializado (el ViewModel usa el
+     * mismo Mutex que la navegación) para no pisar escrituras.
+     */
+    suspend fun recordHistoryVisit(tabId: String, url: String) {
+        if (!HistoryRules.isRecordableUrl(url)) return
+        val profile = dao.getProfileById(tabId) ?: return
+        val now = System.currentTimeMillis()
+        val existing = historyDao.getByContextAndUrl(profile.contextId, url)
+        if (existing == null) {
+            val inserted = historyDao.insert(
+                HistoryEntryEntity(
+                    contextId = profile.contextId,
+                    url = url,
+                    title = "",
+                    visitedAt = now,
+                    visitCount = 1
+                )
+            )
+            if (inserted != -1L) {
+                historyDao.prune(profile.contextId, HistoryRules.MAX_ENTRIES_PER_PROFILE)
+            }
+        } else {
+            historyDao.updateVisit(
+                id = existing.id,
+                title = "",
+                visitedAt = now,
+                countDelta = if (HistoryRules.shouldCountVisit(existing.visitedAt, now)) 1 else 0
+            )
+        }
+    }
+
+    suspend fun updateHistoryTitle(tabId: String, url: String, title: String) {
+        if (!HistoryRules.isRecordableUrl(url) || title.isBlank()) return
+        val profile = dao.getProfileById(tabId) ?: return
+        historyDao.updateTitle(profile.contextId, url, title.trim())
+    }
+
+    suspend fun deleteHistoryEntry(entryId: Long) {
+        historyDao.deleteById(entryId)
+    }
+
+    /** Borrado explícito desde la pantalla de historial del contenedor. */
+    suspend fun clearHistory(contextId: String) {
+        historyDao.deleteByContext(contextId)
+    }
+
+    /**
+     * Limpiar datos de la pestaña también borra el historial, salvo que una
+     * pestaña hermana comparta el contenedor (su historial es el mismo).
+     */
+    suspend fun clearHistoryForTab(tab: TabProfileEntity) {
+        if (!hasOtherProfileWithContext(tab.contextId, tab.id)) {
+            historyDao.deleteByContext(tab.contextId)
+        }
     }
 
     suspend fun getAllContextIds(): Set<String> =

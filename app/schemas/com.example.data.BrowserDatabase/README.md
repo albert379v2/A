@@ -5,8 +5,9 @@ Room exporta aquí el esquema de cada versión al compilar
 con `room.schemaLocation` en `app/build.gradle.kts` y `exportSchema = true`
 en `BrowserDatabase`).
 
-Al compilar por primera vez con esta configuración se genera `4.json`:
-commitealo junto con cualquier cambio de esquema. Cada versión nueva debe
+Al compilar se genera el JSON de la versión actual (`4.json` y, desde el
+historial por perfil, `5.json`): commitea ambos junto con cualquier cambio
+de esquema. Cada versión nueva debe
 traer su JSON y su migración en `BrowserDatabase.ALL_MIGRATIONS`; no hay
 fallback destructivo, así que un salto sin migración muestra un error y
 conserva los datos en vez de borrar perfiles y proxies.

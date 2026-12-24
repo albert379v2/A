@@ -1,31 +1,14 @@
 name: Android CI Build
 
 on:
-  # Solo main en push: las ramas de PR ya compilan por el evento pull_request.
-  # Antes push era "**" y cada PR compilaba dos veces (push + pull_request).
   push:
-    branches: [ "main" ]
+    branches: [ "**" ]
   pull_request:
-  # Manual: recupera el esquema Room v4 compilando el commit del PR #11
-  # (ver job recover-schema-v4). No compila la app principal.
-  workflow_dispatch:
-
-# Una corrida por ref a la vez: los push a main se encolan (sin cancelar)
-# para que dos commits de esquemas nunca compitan; en PR sí se cancela la
-# corrida anterior cuando llega un commit nuevo.
-concurrency:
-  group: android-ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-permissions:
-  contents: read
+    branches: [ "**" ]
 
 jobs:
   build:
-    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
 
     steps:
       - name: Checkout repository
@@ -67,33 +50,3 @@ jobs:
         with:
           name: vaulttab-debug-apk
           path: app/build/outputs/apk/debug/*.apk
-
-      # Room genera app/schemas/**/*.json al compilar. En push a main se
-      # suben como artifact para que el job commit-schemas los commitee.
-      - name: Upload Room schemas
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@v4
-        with:
-          name: room-schemas
-          path: app/schemas/**
-          if-no-files-found: warn
-
-  # Solo en push a main: commitea los esquemas Room generados por build.
-  # El commit lleva [skip ci] y este job no corre para el bot, así que no
-  # hay bucle. Solo toca app/schemas/** y usa el GITHUB_TOKEN del workflow.
-  commit-schemas:
-    needs: build
-    if: >-
-      github.event_name == 'push' &&
-      github.ref == 'refs/heads/main' &&
-      github.actor != 'github-actions[bot]'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-
-    steps:
-      - name: Checkout main
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          fetch-depth: 0

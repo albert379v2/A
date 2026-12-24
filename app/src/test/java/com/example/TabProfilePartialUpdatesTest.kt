@@ -43,7 +43,7 @@ class TabProfilePartialUpdatesTest {
             .build()
         storageManager = ProfileStorageManager(context)
         storageManager.profilesRootDir.deleteRecursively()
-        repository = TabProfileRepository(db.tabProfileDao(), storageManager)
+        repository = TabProfileRepository(db.tabProfileDao(), storageManager, db.historyDao())
     }
 
     @After

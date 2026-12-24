@@ -17,9 +17,9 @@ import java.io.File
 
 /**
  * Migraciones seguras: sin fallback destructivo, los saltos conocidos
- * (2 -> 3 -> 4) conservan los perfiles y un salto sin migración falla sin
- * borrar datos. La versión 2 fue la primera en el repo; la 3 agregó
- * timezoneOverride y la 4 el health cacheado.
+ * (2 -> 3 -> 4 -> 5) conservan los perfiles y un salto sin migración falla
+ * sin borrar datos. La versión 2 fue la primera en el repo; la 3 agregó
+ * timezoneOverride, la 4 el health cacheado y la 5 history_entries.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -66,7 +66,7 @@ class BrowserDatabaseMigrationTest {
     @Test
     fun migrationsCoverKnownVersionsContiguously() {
         val jumps = BrowserDatabase.ALL_MIGRATIONS.map { it.startVersion to it.endVersion }
-        assertEquals(listOf(2 to 3, 3 to 4), jumps)
+        assertEquals(listOf(2 to 3, 3 to 4, 4 to 5), jumps)
     }
 
     @Test
@@ -88,6 +88,61 @@ class BrowserDatabaseMigrationTest {
             assertEquals("", profile.timezoneOverride)
             assertEquals("", profile.cachedHealthJson)
             assertEquals(0L, profile.cachedHealthAt)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun upgradeFromV4PreservesProfilesAndAddsHistory() = runTest {
+        // Base v4: tabla v2 + columnas de 3 y 4, con un perfil guardado.
+        val file = context.getDatabasePath("migration-v4.db")
+        file.parentFile?.mkdirs()
+        if (file.exists()) file.delete()
+        val raw = SQLiteDatabase.openOrCreateDatabase(file, null)
+        raw.execSQL(createV2Table)
+        raw.execSQL(
+            "ALTER TABLE tab_profiles ADD COLUMN timezoneOverride TEXT NOT NULL DEFAULT ''"
+        )
+        raw.execSQL(
+            "ALTER TABLE tab_profiles ADD COLUMN cachedHealthJson TEXT NOT NULL DEFAULT ''"
+        )
+        raw.execSQL(
+            "ALTER TABLE tab_profiles ADD COLUMN cachedHealthAt INTEGER NOT NULL DEFAULT 0"
+        )
+        raw.execSQL(
+            "INSERT INTO tab_profiles VALUES (" +
+                "'tab-1', 1, 'Perfil US', 'https://example.com', 'Example', " +
+                "'ctx-1', 'profile_1', 'SOCKS5', '10.0.0.9', 1080, 'userA', 'secret', " +
+                "0, 'NATIVE', '', 'es-ES', 1, 1, 424242, 1, 0, 123456, '', '', 0)"
+        )
+        raw.version = 4
+        raw.close()
+
+        val db = Room.databaseBuilder(context, BrowserDatabase::class.java, "migration-v4.db")
+            .addMigrations(*BrowserDatabase.ALL_MIGRATIONS)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val profile = db.tabProfileDao().getProfileById("tab-1")
+            assertTrue(profile != null)
+            assertEquals("Perfil US", profile!!.label)
+            assertEquals("10.0.0.9", profile.proxyHost)
+            // La tabla nueva existe y acepta historial del contenedor.
+            val rowId = db.historyDao().insert(
+                com.example.data.HistoryEntryEntity(
+                    contextId = "ctx-1",
+                    url = "https://example.com",
+                    title = "Example",
+                    visitedAt = 999L,
+                    visitCount = 1
+                )
+            )
+            assertTrue(rowId > 0)
+            val found = db.historyDao().searchHistory("ctx-1", "example", 10)
+            assertEquals(1, found.size)
+            // Aislamiento: otro contenedor no ve esa entrada.
+            assertTrue(db.historyDao().searchHistory("ctx-otro", "example", 10).isEmpty())
         } finally {
             db.close()
         }

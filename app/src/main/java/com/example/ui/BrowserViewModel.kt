@@ -13,6 +13,7 @@ import com.example.browser.SessionHealthEvaluator
 import com.example.browser.SessionHealthReport
 import com.example.browser.TabLiveState
 import com.example.data.BrowserDatabase
+import com.example.data.HistoryEntryEntity
 import com.example.data.NewTabProfileConfig
 import com.example.data.ProfileLocale
 import com.example.data.ProfileStorageManager
@@ -37,7 +38,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val database = BrowserDatabase.getInstance(application)
     private val storageManager = ProfileStorageManager(application)
-    val repository = TabProfileRepository(database.tabProfileDao(), storageManager)
+    val repository = TabProfileRepository(database.tabProfileDao(), storageManager, database.historyDao())
 
     private val activeTabIdFlow = MutableStateFlow<String?>(null)
     private val launchedTabIdsFlow = MutableStateFlow<Set<String>>(emptySet())
@@ -59,6 +60,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     // Callbacks arrive on the main thread, launches queue in order, and
     // the Mutex (FIFO) keeps that order through the suspending writes.
     private val navigationWriteMutex = Mutex()
+
+    // Historial del contenedor activo: sugerencias de la omnibox y
+    // pantalla de historial. Siempre filtrado por el contextId del
+    // perfil actual; jamás se mezclan contenedores.
+    private val historySuggestionsFlow = MutableStateFlow<List<HistoryEntryEntity>>(emptyList())
+    val historySuggestions: StateFlow<List<HistoryEntryEntity>> =
+        historySuggestionsFlow.asStateFlow()
+    private var historySearchJob: Job? = null
+    private val historyProfileFlow = MutableStateFlow<TabProfileEntity?>(null)
+    val historyProfile: StateFlow<TabProfileEntity?> = historyProfileFlow.asStateFlow()
+    private val historyEntriesFlow = MutableStateFlow<List<HistoryEntryEntity>>(emptyList())
+    val historyEntries: StateFlow<List<HistoryEntryEntity>> = historyEntriesFlow.asStateFlow()
+    private var historyObserveJob: Job? = null
 
     private val sessionHealthReportFlow = MutableStateFlow<SessionHealthReport?>(null)
     val sessionHealthReport: StateFlow<SessionHealthReport?> = sessionHealthReportFlow.asStateFlow()
@@ -343,6 +357,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun clearActiveTabData(tab: TabProfileEntity, onCleared: () -> Unit) {
         viewModelScope.launch {
+            repository.clearHistoryForTab(tab)
             repository.clearTabTransientFiles(tab.profileDirName, tab.contextId)
             thumbnailsFlow.update { it - tab.id }
             onCleared()
@@ -368,6 +383,60 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     getApplication<Application>().getString(R.string.tab_data_cleared_msg, label)
                 }
             }
+        }
+    }
+
+    /** Sugerencias de la omnibox: solo historial del contenedor de [tab]. */
+    fun updateHistorySuggestions(tab: TabProfileEntity?, rawQuery: String) {
+        historySearchJob?.cancel()
+        val query = rawQuery.trim()
+        if (tab == null || query.length < 2) {
+            historySuggestionsFlow.value = emptyList()
+            return
+        }
+        historySearchJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(150L)
+            historySuggestionsFlow.value = try {
+                repository.searchHistory(tab.contextId, query)
+            } catch (e: IllegalStateException) {
+                onDatabaseError(e)
+                emptyList()
+            }
+        }
+    }
+
+    fun clearHistorySuggestions() {
+        historySearchJob?.cancel()
+        historySuggestionsFlow.value = emptyList()
+    }
+
+    fun openHistory(tab: TabProfileEntity) {
+        historyProfileFlow.value = tab
+        historyObserveJob?.cancel()
+        historyObserveJob = viewModelScope.launch {
+            repository.observeHistory(tab.contextId)
+                .catch { e ->
+                    if (e is IllegalStateException) onDatabaseError(e) else throw e
+                }
+                .collect { historyEntriesFlow.value = it }
+        }
+    }
+
+    fun dismissHistory() {
+        historyObserveJob?.cancel()
+        historyProfileFlow.value = null
+        historyEntriesFlow.value = emptyList()
+    }
+
+    fun deleteHistoryEntry(entryId: Long) {
+        viewModelScope.launch { repository.deleteHistoryEntry(entryId) }
+    }
+
+    fun clearHistoryForCurrentProfile() {
+        val profile = historyProfileFlow.value ?: return
+        viewModelScope.launch {
+            repository.clearHistory(profile.contextId)
+            statusMessageFlow.value = "Historial de \"${profile.label}\" eliminado"
         }
     }
 
@@ -741,11 +810,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             navigationWriteMutex.withLock {
                 repository.updateNavigationState(tabId, url = url)
+                // Mismo Mutex que la navegación: orden de eventos y sin
+                // pisar escrituras. También en incógnito (contenedor
+                // aislado que recuerda su estado); borrable desde Historial.
+                repository.recordHistoryVisit(tabId, url)
             }
         }
     }
 
     fun onTitleChanged(tabId: String, title: String) {
+        val currentUrl = liveStatesFlow.value[tabId]?.url.orEmpty()
         liveStatesFlow.update { map ->
             val prev = map[tabId] ?: TabLiveState()
             map + (tabId to prev.copy(title = title))
@@ -753,6 +827,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             navigationWriteMutex.withLock {
                 repository.updateNavigationState(tabId, title = title)
+                repository.updateHistoryTitle(tabId, currentUrl, title)
             }
         }
     }

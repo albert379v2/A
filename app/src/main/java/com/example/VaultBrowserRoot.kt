@@ -39,6 +39,7 @@ import com.example.ui.BrowserUiState
 import com.example.ui.BrowserViewModel
 import com.example.ui.components.BrowserTopBar
 import com.example.ui.components.ContextMenuDialog
+import com.example.ui.components.HistoryDialog
 import com.example.ui.components.CloseTabConfirmDialog
 import com.example.ui.components.NewTabSetupDialog
 import com.example.ui.components.RenameTabDialog
@@ -65,6 +66,9 @@ internal fun VaultBrowserRoot(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val sessionHealthReport by viewModel.sessionHealthReport.collectAsStateWithLifecycle()
+    val historySuggestions by viewModel.historySuggestions.collectAsStateWithLifecycle()
+    val historyProfile by viewModel.historyProfile.collectAsStateWithLifecycle()
+    val historyEntries by viewModel.historyEntries.collectAsStateWithLifecycle()
     val activeTab = uiState.activeTab
     val activeLiveState = activeTab?.let { uiState.liveStates[it.id] } ?: TabLiveState()
 
@@ -112,6 +116,7 @@ internal fun VaultBrowserRoot(
         enabled = activeContextMenu != null ||
             activeWebPrompt != null ||
             sessionHealthReport != null ||
+            historyProfile != null ||
             uiState.editingTab != null ||
             uiState.renamingTab != null ||
             uiState.closingTabConfirmation != null ||
@@ -127,6 +132,7 @@ internal fun VaultBrowserRoot(
                 onWebPromptFinished(activeWebPrompt)
             }
             sessionHealthReport != null -> viewModel.dismissSessionHealth()
+            historyProfile != null -> viewModel.dismissHistory()
             uiState.editingTab != null -> viewModel.dismissTabConfig()
             uiState.renamingTab != null -> viewModel.dismissRenameDialog()
             uiState.closingTabConfirmation != null -> viewModel.dismissCloseTabConfirmation()
@@ -224,6 +230,17 @@ internal fun VaultBrowserRoot(
                 },
                 onOpenFindInPage = {
                     viewModel.openFindInPage()
+                },
+                onOpenHistory = {
+                    activeTab?.let { viewModel.openHistory(it) }
+                },
+                historySuggestions = historySuggestions,
+                onUrlInputChange = { query ->
+                    viewModel.updateHistorySuggestions(activeTab, query)
+                },
+                onSuggestionClick = { url ->
+                    viewModel.clearHistorySuggestions()
+                    activeTab?.let { engineManager.loadUrl(it.id, url) }
                 },
                 onShareLink = {
                     val url = activeLiveState.url.ifBlank { activeTab?.currentUrl.orEmpty() }
@@ -489,6 +506,22 @@ internal fun VaultBrowserRoot(
                         }
                     }
                 }
+            )
+        }
+
+        // Historial del contenedor actual: abrir carga en la pestaña
+        // activa por el flujo fail-closed existente (loadUrl).
+        historyProfile?.let { profile ->
+            HistoryDialog(
+                profile = profile,
+                entries = historyEntries,
+                onDismiss = { viewModel.dismissHistory() },
+                onOpenEntry = { url ->
+                    viewModel.dismissHistory()
+                    activeTab?.let { engineManager.loadUrl(it.id, url) }
+                },
+                onDeleteEntry = { entryId -> viewModel.deleteHistoryEntry(entryId) },
+                onClearHistory = { viewModel.clearHistoryForCurrentProfile() }
             )
         }
 

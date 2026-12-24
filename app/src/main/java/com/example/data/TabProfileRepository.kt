@@ -306,11 +306,6 @@ class TabProfileRepository(
     fun observeHistory(contextId: String): Flow<List<HistoryEntryEntity>> =
         historyDao.observeHistory(contextId, HistoryRules.MAX_ENTRIES_PER_PROFILE)
 
-    suspend fun searchHistory(contextId: String, rawQuery: String): List<HistoryEntryEntity> {
-        val query = HistoryRules.escapeLikeQuery(rawQuery)
-        if (query.isEmpty()) return emptyList()
-        return historyDao.searchHistory(contextId, query, HistoryRules.SUGGESTION_LIMIT)
-    }
 
     /**
      * Registra una visita http(s) sin duplicar la URL: si ya existe en el

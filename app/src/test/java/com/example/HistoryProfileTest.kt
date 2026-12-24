@@ -67,10 +67,10 @@ class HistoryProfileTest {
         // Ráfaga inmediata: una sola visita contada.
         assertEquals(1, historyA[0].visitCount)
 
-        // Sugerencias: solo del contenedor pedido.
-        assertEquals(1, repository.searchHistory(tabA.contextId, "ejemplo").size)
-        assertTrue(repository.searchHistory(tabB.contextId, "ejemplo").isEmpty())
-        assertEquals(1, repository.searchHistory(tabB.contextId, "example").size)
+        // Aislamiento: el otro contenedor solo ve lo suyo.
+        val historyB = repository.observeHistory(tabB.contextId).first()
+        assertEquals(1, historyB.size)
+        assertEquals("https://example.com/b", historyB[0].url)
     }
 
     @Test
@@ -120,6 +120,5 @@ class HistoryProfileTest {
         assertFalse(HistoryRules.isRecordableUrl("intent://x"))
         assertFalse(HistoryRules.shouldCountVisit(1_000L, 1_000L + 5_000L))
         assertTrue(HistoryRules.shouldCountVisit(1_000L, 1_000L + 10_000L))
-        assertEquals("100\\%\\_\\\\", HistoryRules.escapeLikeQuery(" 100%_\\ "))
     }
 }

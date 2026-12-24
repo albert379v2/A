@@ -72,7 +72,6 @@ internal fun VaultBrowserRoot(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val sessionHealthReport by viewModel.sessionHealthReport.collectAsStateWithLifecycle()
-    val historySuggestions by viewModel.historySuggestions.collectAsStateWithLifecycle()
     val historyProfile by viewModel.historyProfile.collectAsStateWithLifecycle()
     val historyEntries by viewModel.historyEntries.collectAsStateWithLifecycle()
     val activeTab = uiState.activeTab
@@ -256,14 +255,6 @@ internal fun VaultBrowserRoot(
                 },
                 onOpenHistory = {
                     activeTab?.let { viewModel.openHistory(it) }
-                },
-                historySuggestions = historySuggestions,
-                onUrlInputChange = { query ->
-                    viewModel.updateHistorySuggestions(activeTab, query)
-                },
-                onSuggestionClick = { url ->
-                    viewModel.clearHistorySuggestions()
-                    activeTab?.let { engineManager.loadUrl(it.id, url) }
                 },
                 onShareLink = {
                     val url = activeLiveState.url.ifBlank { activeTab?.currentUrl.orEmpty() }

@@ -6,6 +6,21 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import kotlinx.coroutines.CancellationException
+
+/**
+ * Qué cuenta como error real de base de datos para la UI.
+ *
+ * Ojo: CancellationException hereda de IllegalStateException, así que un
+ * catch genérico de IllegalStateException atrapa también la cancelación
+ * normal de una corrutina (p. ej. una búsqueda que se cancela al teclear
+ * la siguiente letra) y la disfraza de "base de datos no disponible".
+ * La cancelación nunca es un error de base de datos: se relanza siempre.
+ */
+object DatabaseErrorRules {
+    fun isDatabaseError(e: Throwable): Boolean =
+        e is IllegalStateException && e !is CancellationException
+}
 
 /**
  * Base de datos de perfiles. La versión actual es la 6 y las migraciones

@@ -13,6 +13,7 @@ import com.example.browser.SessionHealthEvaluator
 import com.example.browser.SessionHealthReport
 import com.example.browser.TabLiveState
 import com.example.data.BrowserDatabase
+import com.example.data.DatabaseErrorRules
 import com.example.data.HistoryEntryEntity
 import com.example.data.NewTabProfileConfig
 import com.example.data.ProfileLocale
@@ -20,6 +21,7 @@ import com.example.data.ProfileStorageManager
 import com.example.data.ProxyConfig
 import com.example.data.TabProfileEntity
 import com.example.data.TabProfileRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -69,13 +71,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     // the Mutex (FIFO) keeps that order through the suspending writes.
     private val navigationWriteMutex = Mutex()
 
-    // Historial del contenedor activo: sugerencias de la omnibox y
-    // pantalla de historial. Siempre filtrado por el contextId del
-    // perfil actual; jamás se mezclan contenedores.
-    private val historySuggestionsFlow = MutableStateFlow<List<HistoryEntryEntity>>(emptyList())
-    val historySuggestions: StateFlow<List<HistoryEntryEntity>> =
-        historySuggestionsFlow.asStateFlow()
-    private var historySearchJob: Job? = null
+    // Historial del contenedor activo para la pantalla de historial.
+    // Siempre filtrado por el contextId del perfil actual; jamás se
+    // mezclan contenedores. Sin sugerencias al teclear en la omnibox:
+    // el usuario no las usa y su búsqueda cancelable disparaba la falsa
+    // alarma de base de datos (ver DatabaseErrorRules).
     private val historyProfileFlow = MutableStateFlow<TabProfileEntity?>(null)
     val historyProfile: StateFlow<TabProfileEntity?> = historyProfileFlow.asStateFlow()
     private val historyEntriesFlow = MutableStateFlow<List<HistoryEntryEntity>>(emptyList())
@@ -153,8 +153,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     // init para mostrar un error visible: los datos quedan en disco, la app
     // no crashea en bucle y nada se borra.
     private fun <T> Flow<List<T>>.guardDatabaseErrors(): Flow<List<T>> = catch { e ->
-        if (e is IllegalStateException) {
-            onDatabaseError(e)
+        // La cancelación no es un error de base de datos: se relanza.
+        if (DatabaseErrorRules.isDatabaseError(e)) {
+            onDatabaseError(e as IllegalStateException)
             emit(emptyList())
         } else {
             throw e
@@ -208,6 +209,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             try {
                 repository.loadExistingProfiles()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: IllegalStateException) {
                 onDatabaseError(e)
                 return@launch
@@ -433,37 +436,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /** Sugerencias de la omnibox: solo historial del contenedor de [tab]. */
-    fun updateHistorySuggestions(tab: TabProfileEntity?, rawQuery: String) {
-        historySearchJob?.cancel()
-        val query = rawQuery.trim()
-        if (tab == null || query.length < 2) {
-            historySuggestionsFlow.value = emptyList()
-            return
-        }
-        historySearchJob = viewModelScope.launch {
-            kotlinx.coroutines.delay(150L)
-            historySuggestionsFlow.value = try {
-                repository.searchHistory(tab.contextId, query)
-            } catch (e: IllegalStateException) {
-                onDatabaseError(e)
-                emptyList()
-            }
-        }
-    }
-
-    fun clearHistorySuggestions() {
-        historySearchJob?.cancel()
-        historySuggestionsFlow.value = emptyList()
-    }
-
     fun openHistory(tab: TabProfileEntity) {
         historyProfileFlow.value = tab
         historyObserveJob?.cancel()
         historyObserveJob = viewModelScope.launch {
             repository.observeHistory(tab.contextId)
                 .catch { e ->
-                    if (e is IllegalStateException) onDatabaseError(e) else throw e
+                    // Cancelar la observación (cerrar el historial) no es
+                    // un error de base de datos.
+                    if (DatabaseErrorRules.isDatabaseError(e)) {
+                        onDatabaseError(e as IllegalStateException)
+                    } else {
+                        throw e
+                    }
                 }
                 .collect { historyEntriesFlow.value = it }
         }

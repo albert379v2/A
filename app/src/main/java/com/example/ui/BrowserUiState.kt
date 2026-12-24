@@ -20,6 +20,8 @@ data class BrowserUiState(
     val showTabGrid: Boolean = true,
     val liveStates: Map<String, TabLiveState> = emptyMap(),
     val thumbnails: Map<String, Bitmap> = emptyMap(),
+    /** Pestañas activas dormidas por ahorro de memoria (sin sesión viva). */
+    val suspendedTabIds: Set<String> = emptySet(),
     val editingTab: TabProfileEntity? = null,
     val renamingTab: TabProfileEntity? = null,
     val closingTabConfirmation: TabProfileEntity? = null,

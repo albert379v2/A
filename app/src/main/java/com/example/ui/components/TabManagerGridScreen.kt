@@ -84,6 +84,7 @@ fun TabManagerGridScreen(
     archivedProfiles: List<TabProfileEntity>,
     activeTabId: String?,
     launchedTabIds: Set<String>,
+    suspendedTabIds: Set<String> = emptySet(),
     canReturnToActiveTab: Boolean,
     liveStates: Map<String, TabLiveState>,
     thumbnails: Map<String, Bitmap>,
@@ -141,6 +142,20 @@ fun TabManagerGridScreen(
                             color = if (canCreateNewTab) com.example.ui.theme.ChromeBlue else AmberProxy,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
+                    }
+                    if (suspendedTabIds.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = ElevatedContainer,
+                            border = BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.6f))
+                        ) {
+                            Text(
+                                text = "${suspendedTabIds.size} dormidas",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SlateTextSecondary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
                     }
                     if (archivedProfiles.isNotEmpty()) {
                         Surface(
@@ -275,6 +290,7 @@ fun TabManagerGridScreen(
                             thumbnail = thumb,
                             isActive = tab.id == activeTabId,
                             isLaunched = tab.id in launchedTabIds,
+                            isSuspended = tab.id in suspendedTabIds,
                             onSelect = { onSelectTab(tab) },
                             onClose = { onRequestCloseTab(tab) },
                             onEditConfig = { onEditTabConfig(tab) }
@@ -320,6 +336,7 @@ private fun TabGridCard(
     thumbnail: Bitmap?,
     isActive: Boolean,
     isLaunched: Boolean,
+    isSuspended: Boolean = false,
     onSelect: () -> Unit,
     onClose: () -> Unit,
     onEditConfig: () -> Unit
@@ -455,19 +472,23 @@ private fun TabGridCard(
                 // Bottom-right session memory state badge
                 Surface(
                     shape = RoundedCornerShape(6.dp),
-                    color = if (isLaunched) TealContainer.copy(alpha = 0.9f) else ObsidianBg.copy(alpha = 0.86f),
+                    color = if (isLaunched && !isSuspended) TealContainer.copy(alpha = 0.9f) else ObsidianBg.copy(alpha = 0.86f),
                     border = BorderStroke(
                         1.dp,
-                        if (isLaunched) CyberTeal.copy(alpha = 0.6f) else HairlineBorder.copy(alpha = 0.7f)
+                        if (isLaunched && !isSuspended) CyberTeal.copy(alpha = 0.6f) else HairlineBorder.copy(alpha = 0.7f)
                     ),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(6.dp)
                 ) {
                     Text(
-                        text = if (isLaunched) "Activa" else "Listo",
+                        text = when {
+                            isSuspended -> "Dormida"
+                            isLaunched -> "Activa"
+                            else -> "Listo"
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isLaunched) CyberTeal else SlateTextMuted,
+                        color = if (isLaunched && !isSuspended) CyberTeal else SlateTextMuted,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }

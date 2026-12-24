@@ -113,6 +113,14 @@ internal fun VaultBrowserRoot(
         )
     }
 
+    // Miniaturas bajo demanda: cargar de disco solo al mostrar la
+    // cuadrícula, no todas al arrancar la app.
+    LaunchedEffect(uiState.showTabGrid, uiState.openTabs) {
+        if (uiState.showTabGrid) {
+            viewModel.ensureThumbnailsLoaded(uiState.openTabs)
+        }
+    }
+
     LaunchedEffect(uiState.statusMessage) {
         val message = uiState.statusMessage
         if (message != null) {
@@ -348,6 +356,7 @@ internal fun VaultBrowserRoot(
                     archivedProfiles = uiState.archivedProfiles,
                     activeTabId = uiState.activeTabId,
                     launchedTabIds = uiState.launchedTabIds,
+                    suspendedTabIds = uiState.suspendedTabIds,
                     canReturnToActiveTab = uiState.canReturnToActiveTab,
                     liveStates = uiState.liveStates,
                     thumbnails = uiState.thumbnails,

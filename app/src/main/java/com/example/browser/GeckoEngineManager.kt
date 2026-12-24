@@ -42,8 +42,12 @@ import kotlin.concurrent.thread
 import kotlin.coroutines.resume
 
 /**
- * Manages the singleton GeckoRuntime and up to 10 simultaneous in-memory
- * GeckoView + GeckoSession instances inside a single FrameLayout container.
+ * Manages the singleton GeckoRuntime and the live GeckoView +
+ * GeckoSession instances inside a single FrameLayout container. At most
+ * [TabSuspensionPolicy.MAX_LIVE_SESSIONS] sessions stay alive: older
+ * background tabs are suspended (session closed, state kept in memory)
+ * and recreated fail-closed when selected again. Archived profiles
+ * already sleep on disk and never reach this class.
  *
  * Uses BACKEND_TEXTURE_VIEW so multiple stacked GeckoViews inside a FrameLayout
  * never suffer SurfaceView window punch-through or multi-surface Z-order black
@@ -287,10 +291,22 @@ class GeckoEngineManager(
         val tabId: String,
         val contextId: String,
         val session: GeckoSession,
-        val geckoView: GeckoView
+        val geckoView: GeckoView,
+        var lastUsedAtMs: Long = System.currentTimeMillis(),
+        var isLoading: Boolean = false,
+        var downloadsInFlight: Int = 0,
+        var latestSessionState: GeckoSession.SessionState? = null
+    )
+
+    /** Pestaña activa dormida: sin sesión, con estado para despertar. */
+    private data class SuspendedTab(
+        val contextId: String,
+        val sessionState: GeckoSession.SessionState?,
+        val desktopMode: Boolean
     )
 
     private val liveTabs = LinkedHashMap<String, LiveTabHolder>()
+    private val suspendedTabs = HashMap<String, SuspendedTab>()
     private val probeMutex = Mutex()
     private var containerLayout: FrameLayout? = null
     private var currentVisibleTabId: String? = null
@@ -372,6 +388,36 @@ class GeckoEngineManager(
         )
     }
 
+    /**
+     * Restaura el estado guardado de una pestaña dormida solo cuando no
+     * puede filtrar: registrar la carga pendiente y esperar los mismos
+     * gates que una carga normal. Si un gate bloquea, no se restaura
+     * nada y la pestaña queda viva en blanco con el aviso, igual que
+     * una carga bloqueada.
+     */
+    private fun restoreStateFailClosed(
+        session: GeckoSession,
+        contextId: String,
+        url: String,
+        sessionState: GeckoSession.SessionState,
+        requiresProxy: Boolean,
+        stillValid: () -> Boolean
+    ) {
+        proxyBridge.expectLoad(contextId, url)
+        if (!requiresProxy) {
+            session.restoreState(sessionState)
+            return
+        }
+        whenProxyRoutingReady(
+            onReady = {
+                if (stillValid()) session.restoreState(sessionState)
+            },
+            onBlocked = { message ->
+                if (stillValid()) listener.onProxyError(message)
+            }
+        )
+    }
+
     private fun reloadFailClosed(tabId: String) {
         val holder = liveTabs[tabId] ?: return
         val config = proxyBridge.getProxyConfig(holder.contextId)
@@ -395,8 +441,9 @@ class GeckoEngineManager(
         activityContext: Context,
         makeActive: Boolean = false
     ) {
-        if (liveTabs.containsKey(profile.id)) {
+        liveTabs[profile.id]?.let { holder ->
             proxyBridge.updateProfileSpec(profile)
+            holder.lastUsedAtMs = System.currentTimeMillis()
             if (makeActive) {
                 setVisibleTab(profile.id, false)
             }
@@ -409,19 +456,42 @@ class GeckoEngineManager(
             proxyBridge.setActiveContextId(profile.contextId)
         }
 
-        val session = buildSession(profile, desktopMode = false)
+        // Despertar una pestaña dormida: sesión nueva con su modo
+        // desktop y, si Gecko entregó estado, restauración de historial
+        // y scroll en vez de cargar solo la URL guardada.
+        val suspended = suspendedTabs.remove(profile.id)
+        val session = buildSession(
+            profile,
+            desktopMode = suspended?.desktopMode ?: false
+        )
         addLiveTab(profile, activityContext, session)
+        listener.onTabLive(profile.id)
 
         // Load saved URL only after proxy_router & privacy WebExtension is
         // installed; proxy profiles fail closed if installation failed.
-        loadUriFailClosed(
-            session = session,
-            contextId = profile.contextId,
-            url = profile.currentUrl,
-            requiresProxy = profile.toProxyConfig().requiresProxy,
-            stillValid = { liveTabs.containsKey(profile.id) }
-        )
+        // Restaurar estado también carga páginas: pasa por los mismos
+        // gates, nunca directo si el perfil usa proxy.
+        val sessionState = suspended?.sessionState
+        if (sessionState != null) {
+            restoreStateFailClosed(
+                session = session,
+                contextId = profile.contextId,
+                url = profile.currentUrl,
+                sessionState = sessionState,
+                requiresProxy = profile.toProxyConfig().requiresProxy,
+                stillValid = { liveTabs[profile.id]?.session === session }
+            )
+        } else {
+            loadUriFailClosed(
+                session = session,
+                contextId = profile.contextId,
+                url = profile.currentUrl,
+                requiresProxy = profile.toProxyConfig().requiresProxy,
+                stillValid = { liveTabs.containsKey(profile.id) }
+            )
+        }
         applyVisibility()
+        enforceLiveSessionLimit()
     }
 
     private fun buildSession(profile: TabProfileEntity, desktopMode: Boolean): GeckoSession {
@@ -506,8 +576,12 @@ class GeckoEngineManager(
             proxyBridge.setActiveContextId(profile.contextId)
             val session = buildSession(profile, desktopMode)
             addLiveTab(profile, activityContext, session)
+            listener.onTabLive(profile.id)
             applyVisibility()
             result.complete(session)
+            // La origen queda protegida en esta pasada: dormirla justo
+            // al abrir la hija rompería la relación opener.
+            enforceLiveSessionLimit(extraProtectedTabId = sourceTabId)
         }
         // Attribute Gecko's upcoming load to this context before it
         // starts, so the proxy router never has to guess the tab. For a
@@ -536,7 +610,10 @@ class GeckoEngineManager(
         currentVisibleTabId = tabId
         isGridVisible = showGrid
         if (tabId != null) {
-            liveTabs[tabId]?.let { proxyBridge.setActiveContextId(it.contextId) }
+            liveTabs[tabId]?.let { holder ->
+                holder.lastUsedAtMs = System.currentTimeMillis()
+                proxyBridge.setActiveContextId(holder.contextId)
+            }
         }
         applyVisibility()
     }
@@ -613,6 +690,13 @@ class GeckoEngineManager(
     fun applyUpdatedProfile(updated: TabProfileEntity, reloadPage: Boolean = true) {
         val holder = liveTabs[updated.id]
         if (holder == null) {
+            // Dormida o nunca lanzada: actualizar reglas y olvidar el
+            // estado guardado, que ya no corresponde a la nueva
+            // configuración (proxy/incógnito/UA). Al despertar cargará
+            // la URL guardada con el perfil nuevo.
+            suspendedTabs[updated.id]?.let { suspended ->
+                suspendedTabs[updated.id] = suspended.copy(sessionState = null)
+            }
             proxyBridge.updateProfileSpec(updated)
             return
         }
@@ -707,6 +791,24 @@ class GeckoEngineManager(
     }
 
     fun clearTabData(tabId: String, onGeckoCleared: (() -> Unit)? = null) {
+        suspendedTabs[tabId]?.let { suspended ->
+            // Sin sesión viva no hay nada que recargar: olvidar el
+            // estado guardado y limpiar el contenedor igual que con
+            // una pestaña viva, salvo hermana compartiendo contexto.
+            suspendedTabs[tabId] = suspended.copy(sessionState = null)
+            val siblingStillLive =
+                liveTabs.values.any { it.contextId == suspended.contextId }
+            if (!siblingStillLive) {
+                clearContextStorageOnly(
+                    suspended.contextId,
+                    hasRemainingProfiles = true,
+                    onGeckoCleared = onGeckoCleared
+                )
+            } else {
+                onGeckoCleared?.invoke()
+            }
+            return
+        }
         val holder = liveTabs[tabId] ?: return
         runtime.storageController.clearDataForSessionContext(holder.contextId)
         runtime.storageController.clearData(StorageController.ClearFlags.ALL_CACHES).accept(
@@ -753,12 +855,88 @@ class GeckoEngineManager(
         }
     }
 
+    /**
+     * Duerme las pestañas de fondo menos recientes hasta respetar el
+     * límite de sesiones vivas. Nunca duerme la visible, una cargando
+     * o una con descarga en curso.
+     */
+    private fun enforceLiveSessionLimit(
+        maxLive: Int = TabSuspensionPolicy.MAX_LIVE_SESSIONS,
+        extraProtectedTabId: String? = null
+    ) {
+        val infos = liveTabs.values.map { holder ->
+            TabSuspensionPolicy.LiveTabInfo(
+                tabId = holder.tabId,
+                lastUsedAtMs = holder.lastUsedAtMs,
+                isProtected = holder.tabId == currentVisibleTabId ||
+                    holder.tabId == extraProtectedTabId ||
+                    holder.isLoading ||
+                    holder.downloadsInFlight > 0
+            )
+        }
+        TabSuspensionPolicy.tabsToSuspend(infos, maxLive)
+            .forEach { suspendTab(it) }
+    }
+
+    /**
+     * Presión de memoria de Android: dormir pestañas de fondo según el
+     * nivel (presión alta deja solo la visible). Los perfiles
+     * archivados ya duermen en disco; esto solo toca sesiones vivas.
+     */
+    fun onTrimMemory(level: Int) {
+        val target = TabSuspensionPolicy.targetLiveSessionsForTrimLevel(level)
+            ?: return
+        enforceLiveSessionLimit(maxLive = target)
+    }
+
+    /**
+     * Duerme una pestaña activa: guarda su estado de sesión en memoria,
+     * cierra la sesión y desregistra del bridge SIN borrar reglas ni
+     * almacenamiento de su contenedor. Si una hermana comparte
+     * contextId, unregisterSession ya preserva reglas y bindings
+     * mientras la hermana siga viva. La pestaña sigue activa para el
+     * límite de 10; al seleccionarla, ensureTabSession la despierta.
+     */
+    private fun suspendTab(tabId: String) {
+        if (tabId == currentVisibleTabId) return
+        val holder = liveTabs.remove(tabId) ?: return
+        suspendedTabs[tabId] = SuspendedTab(
+            contextId = holder.contextId,
+            sessionState = holder.latestSessionState,
+            desktopMode = holder.session.settings.userAgentMode ==
+                GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+        )
+        proxyBridge.unregisterSession(
+            holder.session,
+            holder.contextId,
+            wipeRules = false
+        )
+        containerLayout?.removeView(holder.geckoView)
+        holder.geckoView.releaseSession()
+        holder.session.close()
+        listener.onTabSuspended(tabId)
+    }
+
     fun closeTabSession(
         tabId: String,
         clearContextStorage: Boolean,
         hasRemainingProfiles: Boolean = true,
         onGeckoCleared: (() -> Unit)? = null
     ) {
+        val suspended = suspendedTabs.remove(tabId)
+        if (suspended != null) {
+            listener.onTabLive(tabId)
+            val siblingStillLive =
+                liveTabs.values.any { it.contextId == suspended.contextId }
+            if (clearContextStorage && !siblingStillLive) {
+                clearContextStorageOnly(
+                    suspended.contextId,
+                    hasRemainingProfiles,
+                    onGeckoCleared
+                )
+            }
+            return
+        }
         val holder = liveTabs.remove(tabId) ?: return
         // Child tabs share the source contextId: while a sibling session
         // is live, wiping the context would destroy its data and proxy
@@ -814,6 +992,7 @@ class GeckoEngineManager(
             holder.session.close()
         }
         liveTabs.clear()
+        suspendedTabs.clear()
         containerLayout = null
         currentVisibleTabId = null
         isGridVisible = false
@@ -1137,6 +1316,8 @@ class GeckoEngineManager(
 
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
+                liveTabs[tabId]?.takeIf { it.session === session }
+                    ?.isLoading = true
                 listener.onProgressChanged(tabId, 10, true)
             }
 
@@ -1145,7 +1326,23 @@ class GeckoEngineManager(
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
+                liveTabs[tabId]?.takeIf { it.session === session }
+                    ?.isLoading = false
                 listener.onProgressChanged(tabId, 100, false)
+                // Una pestaña que estaba cargando estaba protegida; al
+                // terminar puede ser la que sobre del límite.
+                enforceLiveSessionLimit()
+            }
+
+            override fun onSessionStateChange(
+                session: GeckoSession,
+                sessionState: GeckoSession.SessionState
+            ) {
+                // Último estado conocido (historial/scroll/formularios)
+                // para poder dormir la pestaña sin perderlo. Solo en
+                // memoria: nunca se escribe a disco.
+                liveTabs[tabId]?.takeIf { it.session === session }
+                    ?.latestSessionState = sessionState
             }
         }
 
@@ -1374,6 +1571,7 @@ class GeckoEngineManager(
             contentType = contentType
         )
         listener.onStatusMessage("Descargando $fileName…")
+        liveTabs[tabId]?.let { it.downloadsInFlight++ }
         thread(name = "vaulttab-download", isDaemon = true) {
             val savedLabel = runCatching {
                 saveDownloadBody(body, fileName, contentType)
@@ -1381,6 +1579,14 @@ class GeckoEngineManager(
                 Log.e(TAG, "Download save failed for tab $tabId", error)
             }.getOrNull()
             runCatching { body.close() }
+            // La descarga ya trajo su cuerpo por la sesión; al terminar
+            // de guardarse, la pestaña vuelve a poder dormirse.
+            Handler(Looper.getMainLooper()).post {
+                liveTabs[tabId]?.let {
+                    it.downloadsInFlight = (it.downloadsInFlight - 1)
+                        .coerceAtLeast(0)
+                }
+            }
             listener.onStatusMessage(
                 if (savedLabel != null) {
                     "Descarga guardada: $savedLabel"

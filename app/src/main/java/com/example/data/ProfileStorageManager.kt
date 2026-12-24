@@ -73,7 +73,21 @@ class ProfileStorageManager(private val context: Context) {
     suspend fun loadThumbnail(profileDirName: String): Bitmap? = withContext(Dispatchers.IO) {
         val thumbFile = File(getProfileDirectory(profileDirName), "thumbnail.webp")
         if (!thumbFile.exists()) return@withContext null
-        runCatching { BitmapFactory.decodeFile(thumbFile.absolutePath) }.getOrNull()
+        runCatching {
+            // Decodificar a tamaño de tarjeta de cuadrícula (~360px de
+            // ancho), no a resolución completa: la miniatura guardada
+            // puede ser 540px y en RAM cada Bitmap completo cuesta MBs.
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(thumbFile.absolutePath, bounds)
+            var sampleSize = 1
+            while (bounds.outWidth / (sampleSize * 2) >= 360) {
+                sampleSize *= 2
+            }
+            val options = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+            }
+            BitmapFactory.decodeFile(thumbFile.absolutePath, options)
+        }.getOrNull()
     }
 
     suspend fun deleteProfileDirectory(profileDirName: String): Boolean =

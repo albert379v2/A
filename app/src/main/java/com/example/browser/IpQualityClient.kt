@@ -86,6 +86,101 @@ object IpQualityClient {
         Result.failure(Exception(msg, err))
     }
 
+    /**
+     * Single exit lookup through the given proxy, for the profile form's
+     * "Autodetectar desde el proxy". Unlike [fetch] it takes one sample
+     * instead of a latency median, and it refuses direct or incomplete
+     * configs: autodetect must never query from the device's real IP.
+     *
+     * Sources are tried in order, first success wins, all over HTTPS through
+     * the proxy (same order IncogNav used, minus its clear-HTTP source,
+     * which was already removed from the health check in PR #6):
+     * ipwho.is, worker.freeipapi.app, ipapi.co.
+     */
+    suspend fun fetchExit(config: ProxyConfig): Result<DetectedProxyExit> =
+        withContext(Dispatchers.IO) {
+            if (!ProxyAutodetectRules.canAutodetect(config)) {
+                return@withContext Result.failure(
+                    IllegalStateException(
+                        "Completa el proxy (tipo, host y puerto) para autodetectar. " +
+                            "No se hizo ninguna conexión."
+                    )
+                )
+            }
+            val sources: List<Pair<String, (String) -> DetectedProxyExit>> = listOf(
+                "ipwho.is" to { body ->
+                    val snap = parseIpWhoJson(body, latencyMs = 0L)
+                    DetectedProxyExit(snap.ip, snap.country, snap.countryCode, snap.city, snap.timezone)
+                },
+                "worker.freeipapi.app" to { body -> parseFreeIpApiJson(body) },
+                "ipapi.co" to { body -> parseIpApiCoJson(body) }
+            )
+            val paths = mapOf(
+                "ipwho.is" to "/",
+                "worker.freeipapi.app" to "/",
+                "ipapi.co" to "/json/"
+            )
+            var lastError: Throwable? = null
+            for ((host, parser) in sources) {
+                val attempt = runCatching {
+                    val body = httpGetViaProxy(
+                        config = config,
+                        host = host,
+                        port = 443,
+                        path = paths.getValue(host),
+                        useTls = true
+                    )
+                    parser(body)
+                }
+                attempt.onSuccess { return@withContext Result.success(it) }
+                lastError = attempt.exceptionOrNull()
+            }
+            val err = lastError
+            val msg = when (err) {
+                is UnknownHostException ->
+                    "No se pudo resolver el host del proxy o de los servicios IP."
+                is SocketTimeoutException ->
+                    "Tiempo de espera agotado al consultar la salida por el proxy. " +
+                        "Verifica que el proxy esté activo."
+                else -> err?.localizedMessage?.take(140)
+                    ?: "No se pudo consultar la salida por el proxy."
+            }
+            Result.failure(Exception(msg, err))
+        }
+
+    /** freeipapi worker shape: ipAddress/countryName/countryCode/cityName/timeZone. */
+    private fun parseFreeIpApiJson(body: String): DetectedProxyExit {
+        val json = JSONObject(body)
+        val ip = json.optString("ipAddress").ifBlank { json.optString("ip") }.trim()
+        if (ip.isEmpty()) throw IllegalStateException("Respuesta de freeipapi sin IP")
+        return DetectedProxyExit(
+            ip = ip,
+            country = json.optString("countryName").trim(),
+            countryCode = json.optString("countryCode").trim(),
+            city = json.optString("cityName").trim(),
+            timezone = json.optString("timeZone").trim()
+        )
+    }
+
+    /** ipapi.co shape: ip/country_name/country_code/city/timezone. */
+    private fun parseIpApiCoJson(body: String): DetectedProxyExit {
+        val json = JSONObject(body)
+        if (json.optBoolean("error", false)) {
+            throw IllegalStateException(
+                json.optString("reason", "ipapi.co rechazó la consulta")
+            )
+        }
+        val ip = json.optString("ip").trim()
+        if (ip.isEmpty()) throw IllegalStateException("Respuesta de ipapi.co sin IP")
+        return DetectedProxyExit(
+            ip = ip,
+            country = json.optString("country_name").trim(),
+            countryCode = json.optString("country_code").trim(),
+            city = json.optString("city").trim(),
+            timezone = json.optString("timezone").trim()
+        )
+    }
+
     private fun parseIpWhoJson(body: String, latencyMs: Long): FastIpSnapshot {
         val json = JSONObject(body)
         if (json.has("success") && !json.optBoolean("success", true)) {

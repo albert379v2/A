@@ -64,6 +64,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.browser.ProxyAutodetectRules
 import com.example.browser.ProxyTestResult
 import com.example.browser.ProxyTester
 import com.example.data.DevicePreset
@@ -587,6 +588,33 @@ fun TabConfigDialog(
                                 }
                             }
                         }
+
+                        AutodetectProxySection(
+                            proxyType = proxyType,
+                            host = host,
+                            portText = portText,
+                            username = username,
+                            password = password,
+                            testTag = "edit_autodetect_proxy_button",
+                            onParsedProxy = { parsed ->
+                                proxyType = parsed.type
+                                host = parsed.host
+                                portText = parsed.port.toString()
+                                username = parsed.username
+                                password = parsed.password
+                                validationError = null
+                            },
+                            onDetected = { detected ->
+                                val update = ProxyAutodetectRules.applyToForm(
+                                    currentTimezoneOverride = timezoneOverride,
+                                    currentLocale = locale,
+                                    detected = detected
+                                )
+                                timezoneOverride = update.timezoneOverride
+                                locale = update.locale
+                                update.message
+                            }
+                        )
                     }
                 }
 

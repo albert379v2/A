@@ -150,6 +150,80 @@ function ackState(rulesVersion) {
   } catch (e) {}
 }
 
+// --- Atribución de la primera petición de una carga ---------------------
+// Kotlin registra la URL esperada (expectLoad) y el gate del watchdog solo
+// libera la carga tras el ack del sync que la contiene, así que al llegar
+// la petición principal esta lista local ya la trae. La misma petición
+// pasa por webRequest.onBeforeRequest y por proxy.onRequest, y cada
+// listener resuelve por separado: el match NO puede ser destructivo, o
+// el segundo listener bloquearía la carga legítima cuando aún no existe
+// vínculo tabId -> contenedor (carga inicial de un perfil nuevo, donde
+// el content script todavía no corre). Se prefiere una entrada sin usar
+// (FIFO si dos perfiles cargan la misma URL) y una ya usada puede volver
+// a coincidir dentro de una gracia corta para el segundo listener de la
+// misma petición. Sin coincidencia exacta no hay atribución: fail-closed,
+// nunca se adivina la pestaña activa. Espejo de PendingLoadMatcher.kt.
+const PENDING_LOAD_GRACE_MS = 5000;
+
+function normalizePendingUrl(raw) {
+  const trimmed = String(raw || "").trim();
+  try {
+    const u = new URL(trimmed);
+    const path = u.pathname || "/";
+    return `${u.protocol}//${u.host}${path}${u.search}`;
+  } catch (e) {
+    return trimmed.replace(/\/$/, "");
+  }
+}
+
+function mergePendingLoads(incoming) {
+  // Un sync nuevo reemplaza la lista; conserva las marcas de uso locales
+  // para que una entrada ya atribuida no vuelva a parecer libre y le
+  // robe el match a otra carga idéntica de otro perfil.
+  const previous = pendingLoads.slice();
+  return incoming.map((entry) => {
+    if (!entry || !entry.contextId) return entry;
+    const idx = previous.findIndex(
+      (old) => old && old.contextId === entry.contextId &&
+        normalizePendingUrl(old.url) === normalizePendingUrl(entry.url)
+    );
+    if (idx >= 0) {
+      const old = previous.splice(idx, 1)[0];
+      if (old.usedAt) return { ...entry, usedAt: old.usedAt };
+    }
+    return entry;
+  });
+}
+
+function matchPendingLoadLocal(url) {
+  const normalized = normalizePendingUrl(url);
+  if (!normalized) return "";
+  const unused = pendingLoads.find(
+    (entry) => entry && entry.contextId && !entry.usedAt &&
+      normalizePendingUrl(entry.url) === normalized
+  );
+  if (unused) {
+    unused.usedAt = Date.now();
+    return unused.contextId;
+  }
+  const now = Date.now();
+  const recent = pendingLoads.find(
+    (entry) => entry && entry.contextId && entry.usedAt &&
+      now - entry.usedAt <= PENDING_LOAD_GRACE_MS &&
+      normalizePendingUrl(entry.url) === normalized
+  );
+  return recent ? recent.contextId : "";
+}
+
+function peekPendingLoadLocal(url) {
+  const normalized = normalizePendingUrl(url);
+  if (!normalized) return "";
+  const entry = pendingLoads.find(
+    (e) => e && e.contextId && normalizePendingUrl(e.url) === normalized
+  );
+  return entry ? entry.contextId : "";
+}
+
 function applySyncedState(msg) {
   if (msg.rules) {
     rulesByContext = msg.rules;
@@ -164,7 +238,7 @@ function applySyncedState(msg) {
     pendingProbeContextId = msg.pendingProbeContextId;
   }
   if (Array.isArray(msg.pendingLoads)) {
-    pendingLoads = msg.pendingLoads;
+    pendingLoads = mergePendingLoads(msg.pendingLoads);
   }
   if (msg.rules) {
     stateSynced = true;
@@ -244,6 +318,18 @@ async function resolveContextIdOnce(requestDetails) {
   if (bound) return bound;
   const storeId = requestDetails.cookieStoreId || "";
   const tabId = typeof requestDetails.tabId === "number" ? requestDetails.tabId : -1;
+  // Carga registrada por Kotlin y ya aplicada aquí (el ack del sync es
+  // requisito para que la carga arranque): atribuir localmente sin
+  // depender del roundtrip nativo ni de que tabId/cookieStore vinculen.
+  // Ambos listeners de la misma petición obtienen el mismo contenedor.
+  const pendingCtx = matchPendingLoadLocal(requestDetails.url || "");
+  if (pendingCtx) {
+    if (tabId >= 0) tabToContext[tabId] = pendingCtx;
+    if (!isSharedCookieStore(storeId)) {
+      cookieStoreToContext[storeId] = pendingCtx;
+    }
+    return pendingCtx;
+  }
   try {
     const res = await Promise.race([
       browser.runtime.sendNativeMessage(NATIVE_HOST, {
@@ -295,15 +381,7 @@ function resolveContextSync(details) {
   if (pendingProbeContextId && (details.url || "").toLowerCase().includes("checkmyip.com")) {
     return pendingProbeContextId;
   }
-  const url = (details.url || "").trim().replace(/\/$/, "");
-  if (url) {
-    const pending = pendingLoads.find(
-      (entry) => entry && entry.contextId &&
-        String(entry.url || "").trim().replace(/\/$/, "") === url
-    );
-    if (pending) return pending.contextId;
-  }
-  return "";
+  return peekPendingLoadLocal(details.url || "");
 }
 
 function normalizeProxyHost(rawHost) {

@@ -92,7 +92,6 @@ class ProxyBridgeManager {
         private const val EXTENSION_ID = "proxy-router@vaulttab.local"
         private const val HOST_APP_ID = "proxy_router_host"
         private const val SESSION_APP_ID = "proxy_router_session"
-        private const val PENDING_LOAD_TTL_MS = 30_000L
         private const val READY_WAIT_TIMEOUT_MS = 12_000L
         private const val TICK_INTERVAL_MS = 1_000L
         private const val LOST_CONNECTION_MESSAGE =
@@ -150,13 +149,15 @@ class ProxyBridgeManager {
     private var tickLoopStarted: Boolean = false
     private var pingSeq: Long = 0L
 
-    private data class PendingLoad(
-        val contextId: String,
-        val url: String,
-        val expiresAtMs: Long
-    )
-
-    private val pendingLoads = Collections.synchronizedList(mutableListOf<PendingLoad>())
+    /**
+     * Cargas registradas esperando atribución. El match no es destructivo
+     * del todo (ver [PendingLoadMatcher]): la petición principal pasa por
+     * webRequest.onBeforeRequest y por proxy.onRequest, y ambos listeners
+     * resuelven la atribución por separado; si el primero consumiera la
+     * entrada, el segundo bloquearía la carga legítima cuando el vínculo
+     * tabId -> contenedor aún no existe (carga inicial de un perfil).
+     */
+    private val pendingLoads = PendingLoadMatcher()
 
     @Volatile
     private var hostPort: WebExtension.Port? = null
@@ -316,45 +317,20 @@ class ProxyBridgeManager {
      */
     fun expectLoad(contextId: String, url: String) {
         if (contextId.isBlank() || url.isBlank()) return
-        synchronized(pendingLoads) {
-            prunePendingLoadsLocked()
-            pendingLoads.add(
-                PendingLoad(contextId, url, System.currentTimeMillis() + PENDING_LOAD_TTL_MS)
-            )
-        }
+        pendingLoads.expect(contextId, url, System.currentTimeMillis())
         pushStateToExtension()
     }
 
-    private fun prunePendingLoadsLocked() {
-        val now = System.currentTimeMillis()
-        pendingLoads.removeIf { it.expiresAtMs < now }
-    }
-
-    private fun consumePendingLoad(url: String): String? {
-        if (url.isBlank()) return null
-        synchronized(pendingLoads) {
-            prunePendingLoadsLocked()
-            val normalized = url.trim().trimEnd('/')
-            val idx = pendingLoads.indexOfFirst {
-                it.url.trim().trimEnd('/') == normalized
-            }
-            if (idx >= 0) {
-                return pendingLoads.removeAt(idx).contextId
-            }
-        }
-        return null
-    }
+    private fun matchPendingLoad(url: String): String? =
+        pendingLoads.match(url, System.currentTimeMillis())
 
     private fun buildPendingLoadsJson(): JSONArray {
         val arr = JSONArray()
-        synchronized(pendingLoads) {
-            prunePendingLoadsLocked()
-            pendingLoads.forEach { pending ->
-                arr.put(JSONObject().apply {
-                    put("contextId", pending.contextId)
-                    put("url", pending.url)
-                })
-            }
+        pendingLoads.snapshot(System.currentTimeMillis()).forEach { pending ->
+            arr.put(JSONObject().apply {
+                put("contextId", pending.contextId)
+                put("url", pending.url)
+            })
         }
         return arr
     }
@@ -588,7 +564,7 @@ class ProxyBridgeManager {
                         tabIdToContext[tabId] ?: ""
                     pendingProbeContextId.isNotBlank() && url.contains("checkmyip.com", ignoreCase = true) ->
                         pendingProbeContextId
-                    else -> consumePendingLoad(url) ?: ""
+                    else -> matchPendingLoad(url) ?: ""
                 }
                 val reply = JSONObject().apply {
                     put("contextId", resolvedCtx)

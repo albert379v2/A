@@ -77,6 +77,20 @@ object ProxyTester {
         }
 
         if (reply.code == 200) {
+            // A CONNECT 200 alone does not prove egress: open a second
+            // tunnel, complete TLS to the target with hostname
+            // verification and require a real HTTP response through it.
+            val egressOk = runCatching {
+                openHttpTunnel(config, useTls, TEST_TARGET).use { tunnel ->
+                    verifyHttpsEgress(tunnel, TEST_TARGET.substringBefore(':'))
+                }
+            }.getOrDefault(false)
+            if (!egressOk) {
+                return ProxyTestResult(
+                    false,
+                    "El proxy aceptó el túnel pero no se pudo verificar la salida HTTPS a $TEST_TARGET."
+                )
+            }
             val ddgReply = runCatching { sendConnect(config, useTls, DDG_TARGET) }.getOrNull()
             if (ddgReply != null && ddgReply.code != 200 && ddgReply.code != null) {
                 val suffix = if (ddgReply.detail.isNotBlank()) " · ${ddgReply.detail}" else ""
@@ -105,6 +119,75 @@ object ProxyTester {
         }
     }
 
+    /** Opens a CONNECT tunnel and returns the live socket on HTTP 200. */
+    private fun openHttpTunnel(
+        config: ProxyConfig,
+        useTls: Boolean,
+        target: String
+    ): Socket {
+        val rawSocket = Socket()
+        rawSocket.connect(InetSocketAddress(config.host, config.port), CONNECT_TIMEOUT_MS)
+        rawSocket.soTimeout = READ_TIMEOUT_MS
+
+        val socket: Socket = if (useTls) {
+            wrapTls(rawSocket, config.host, config.port)
+        } else {
+            rawSocket
+        }
+        val req = buildString {
+            append("CONNECT ").append(target).append(" HTTP/1.1\r\n")
+            append("Host: ").append(target).append("\r\n")
+            append("Proxy-Connection: keep-alive\r\n")
+            config.toBasicAuthHeader()?.let { auth ->
+                append("Proxy-Authorization: ").append(auth).append("\r\n")
+            }
+            append("\r\n")
+        }
+        val out = socket.getOutputStream()
+        out.write(req.toByteArray(Charsets.ISO_8859_1))
+        out.flush()
+        val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.ISO_8859_1))
+        val statusLine = reader.readLine()?.trim().orEmpty()
+        val code = statusLine.split(' ').getOrNull(1)?.toIntOrNull()
+        if (code != 200) {
+            socket.close()
+            throw IllegalStateException("CONNECT rechazado ($statusLine)")
+        }
+        return socket
+    }
+
+    private fun wrapTls(raw: Socket, host: String, port: Int): SSLSocket {
+        val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+        val ssl = factory.createSocket(raw, host, port, true) as SSLSocket
+        // Verify the certificate belongs to the host before sending
+        // credentials or trusting the response over this socket.
+        val params = ssl.sslParameters
+        params.endpointIdentificationAlgorithm = "HTTPS"
+        ssl.sslParameters = params
+        ssl.soTimeout = READ_TIMEOUT_MS
+        ssl.startHandshake()
+        return ssl
+    }
+
+    /**
+     * Completes TLS to [host] over an already-tunneled socket and requires
+     * an HTTP 200 from a real GET, proving end-to-end egress through the
+     * proxy instead of trusting the proxy's own greeting/CONNECT reply.
+     */
+    private fun verifyHttpsEgress(tunnel: Socket, host: String): Boolean {
+        val ssl = wrapTls(tunnel, host, 443)
+        val out = ssl.getOutputStream()
+        out.write(
+            ("GET / HTTP/1.1\r\nHost: $host\r\n" +
+                "User-Agent: VaultTab-ProxyTest\r\nConnection: close\r\n\r\n")
+                .toByteArray(Charsets.ISO_8859_1)
+        )
+        out.flush()
+        val reader = BufferedReader(InputStreamReader(ssl.getInputStream(), Charsets.ISO_8859_1))
+        val statusLine = reader.readLine()?.trim().orEmpty()
+        return statusLine.split(' ').getOrNull(1)?.toIntOrNull() == 200
+    }
+
     private fun sendConnect(
         config: ProxyConfig,
         useTls: Boolean,
@@ -115,15 +198,7 @@ object ProxyTester {
         rawSocket.soTimeout = READ_TIMEOUT_MS
 
         val socket: Socket = if (useTls) {
-            val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-            val ssl = factory.createSocket(rawSocket, config.host, config.port, true) as SSLSocket
-            // Verify the certificate belongs to the proxy host before sending
-            // credentials over this socket.
-            val params = ssl.sslParameters
-            params.endpointIdentificationAlgorithm = "HTTPS"
-            ssl.sslParameters = params
-            ssl.startHandshake()
-            ssl
+            wrapTls(rawSocket, config.host, config.port)
         } else {
             rawSocket
         }
@@ -236,8 +311,7 @@ object ProxyTester {
 
             when (reply[1].toInt() and 0xFF) {
                 0x00 -> {
-                    val latency = System.currentTimeMillis() - startMs
-                    return ProxyTestResult(true, "Proxy SOCKS5 conectado OK (${latency} ms).")
+                    return verifySocks5Egress(socket, startMs, authenticated = false)
                 }
                 0x02 -> {
                     if (!hasAuth) {
@@ -258,13 +332,81 @@ object ProxyTester {
                     if (input.read(authReply) != 2 || authReply[1].toInt() != 0x00) {
                         return ProxyTestResult(false, "SOCKS5 rechazó usuario o contraseña.")
                     }
-                    val latency = System.currentTimeMillis() - startMs
-                    return ProxyTestResult(true, "Proxy SOCKS5 autenticado OK (${latency} ms).")
+                    return verifySocks5Egress(socket, startMs, authenticated = true)
                 }
                 0xFF -> return ProxyTestResult(false, "El proxy SOCKS5 rechazó el método de autenticación.")
                 else -> return ProxyTestResult(false, "Respuesta SOCKS5 inesperada (${reply[1].toInt()}).")
             }
         }
     }
-}
 
+    /**
+     * A SOCKS5 greeting/auth success alone proves nothing about egress:
+     * CONNECT to a real HTTPS target by domain name (remote DNS through
+     * the proxy), then require TLS + HTTP 200 through the tunnel.
+     */
+    private fun verifySocks5Egress(
+        socket: Socket,
+        startMs: Long,
+        authenticated: Boolean
+    ): ProxyTestResult {
+        val host = TEST_TARGET.substringBefore(':')
+        val port = TEST_TARGET.substringAfter(':').toInt()
+        val out = socket.getOutputStream()
+        val input = socket.getInputStream()
+        val hostBytes = host.toByteArray(Charsets.UTF_8)
+        val connectReq = ByteArray(7 + hostBytes.size)
+        connectReq[0] = 0x05
+        connectReq[1] = 0x01 // CONNECT
+        connectReq[2] = 0x00
+        connectReq[3] = 0x03 // DOMAINNAME: proxy resolves DNS
+        connectReq[4] = hostBytes.size.toByte()
+        System.arraycopy(hostBytes, 0, connectReq, 5, hostBytes.size)
+        connectReq[5 + hostBytes.size] = ((port shr 8) and 0xFF).toByte()
+        connectReq[6 + hostBytes.size] = (port and 0xFF).toByte()
+        out.write(connectReq)
+        out.flush()
+
+        val replyHead = readExact(input, 4)
+        if (replyHead[0].toInt() != 0x05 || replyHead[1].toInt() != 0x00) {
+            return ProxyTestResult(
+                false,
+                "SOCKS5 saludó bien pero rechazó CONNECT a $TEST_TARGET " +
+                    "(código ${replyHead[1].toInt() and 0xFF})."
+            )
+        }
+        val toSkip = when (replyHead[3].toInt() and 0xFF) {
+            0x01 -> 4 + 2
+            0x04 -> 16 + 2
+            0x03 -> (readExact(input, 1)[0].toInt() and 0xFF) + 2
+            else -> 0
+        }
+        if (toSkip > 0) readExact(input, toSkip)
+
+        val egressOk = runCatching { verifyHttpsEgress(socket, host) }.getOrDefault(false)
+        val latency = System.currentTimeMillis() - startMs
+        return if (egressOk) {
+            ProxyTestResult(
+                true,
+                "Proxy SOCKS5 ${if (authenticated) "autenticado y " else ""}" +
+                    "verificado con salida HTTPS a $host OK (${latency} ms)."
+            )
+        } else {
+            ProxyTestResult(
+                false,
+                "SOCKS5 aceptó CONNECT pero no se pudo verificar la salida HTTPS a $host."
+            )
+        }
+    }
+
+    private fun readExact(input: java.io.InputStream, count: Int): ByteArray {
+        val buf = ByteArray(count)
+        var read = 0
+        while (read < count) {
+            val n = input.read(buf, read, count - read)
+            if (n <= 0) throw IllegalStateException("Conexión cerrada prematuramente por el proxy")
+            read += n
+        }
+        return buf
+    }
+}

@@ -193,4 +193,50 @@ sealed class WebPromptRequest {
             completeOnce(prompt.dismiss())
         }
     }
+
+    /**
+     * Basic Auth de un sitio (HTTP 401), no del proxy: las credenciales
+     * del proxy tienen su propio flujo en GeckoEngineManager y nunca
+     * llegan aquí. La contraseña solo vive en memoria para completar
+     * esta petición; no se guarda en disco ni se reutiliza en otro
+     * origen. Cancelar no autentica y no genera bucle: el sitio recibe
+     * el rechazo y decide qué mostrar.
+     */
+    class Auth(
+        val prompt: PromptDelegate.AuthPrompt,
+        override val result: GeckoResult<PromptDelegate.PromptResponse>
+    ) : WebPromptRequest() {
+        override val title: String = "Iniciar sesión"
+
+        /** URI que pide autenticación, tal como la reporta Gecko. */
+        val uri: String = prompt.authOptions.uri.orEmpty()
+
+        /** Host al que se enviarían las credenciales, para mostrarlo. */
+        val host: String = SitePermissionRules.hostOf(uri)
+            ?: uri.ifBlank { "este sitio" }
+
+        val message: String = prompt.message.orEmpty()
+
+        /** El sitio solo pide contraseña (usuario ya conocido). */
+        val onlyPassword: Boolean = (prompt.authOptions.flags and
+            PromptDelegate.AuthPrompt.AuthOptions.Flags.ONLY_PASSWORD) != 0
+
+        /** Hubo un intento anterior fallido en esta navegación. */
+        val previousFailed: Boolean = (prompt.authOptions.flags and
+            PromptDelegate.AuthPrompt.AuthOptions.Flags.PREVIOUS_FAILED) != 0
+
+        val defaultUsername: String = prompt.authOptions.username.orEmpty()
+
+        fun confirmCredentials(username: String, password: String) {
+            if (onlyPassword) {
+                completeOnce(prompt.confirm(password))
+            } else {
+                completeOnce(prompt.confirm(username, password))
+            }
+        }
+
+        override fun dismiss() {
+            completeOnce(prompt.dismiss())
+        }
+    }
 }

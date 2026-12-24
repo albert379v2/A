@@ -39,6 +39,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.browser.WebPromptRequest
@@ -445,6 +448,86 @@ fun WebPromptDialogHost(
                         )
                     ) {
                         Text("Aceptar")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            prompt.dismiss()
+                            onFinished()
+                        }
+                    ) {
+                        Text("Cancelar", color = SlateTextSecondary)
+                    }
+                }
+            )
+        }
+
+        is WebPromptRequest.Auth -> {
+            var username by remember(prompt) { mutableStateOf(prompt.defaultUsername) }
+            var password by remember(prompt) { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = {
+                    prompt.dismiss()
+                    onFinished()
+                },
+                containerColor = MidnightSurface,
+                titleContentColor = SlateTextPrimary,
+                textContentColor = SlateTextSecondary,
+                title = { Text(prompt.title, style = MaterialTheme.typography.titleMedium) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "${prompt.host} pide usuario y contraseña.",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        if (prompt.previousFailed) {
+                            Text(
+                                "El intento anterior no fue aceptado.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        if (prompt.message.isNotBlank()) {
+                            Text(prompt.message, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (!prompt.onlyPassword) {
+                            OutlinedTextField(
+                                value = username,
+                                onValueChange = { username = it },
+                                label = { Text("Usuario") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = { Text("Contraseña") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            "Solo se envía a ${prompt.host} y no se guarda.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            prompt.confirmCredentials(username.trim(), password)
+                            onFinished()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ChromeBlue,
+                            contentColor = OnChromeBlue
+                        )
+                    ) {
+                        Text("Iniciar sesión")
                     }
                 },
                 dismissButton = {

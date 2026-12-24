@@ -7,7 +7,11 @@ import java.io.File
 class TabProfileRepository(
     private val dao: TabProfileDao,
     val storageManager: ProfileStorageManager,
-    private val historyDao: HistoryDao
+    private val historyDao: HistoryDao,
+    // Opcional para no romper construcciones existentes en tests; la app
+    // siempre lo pasa. Sin él, los permisos no se recuerdan (se pregunta
+    // cada vez, deny-by-default).
+    private val sitePermissionDao: SitePermissionDao? = null
 ) {
     companion object {
         const val MAX_OPEN_TABS = 10
@@ -235,6 +239,7 @@ class TabProfileRepository(
             // pestaña hermana sigue usando ese contextId.
             if (!hasOtherProfileWithContext(profile.contextId, profile.id)) {
                 historyDao.deleteByContext(profile.contextId)
+                sitePermissionDao?.deleteByContext(profile.contextId)
             }
             dao.deleteById(tabId)
             storageManager.deleteProfileDirectory(profile.profileDirName)
@@ -263,6 +268,7 @@ class TabProfileRepository(
         val profile = dao.getProfileById(tabId) ?: return null
         if (!hasOtherProfileWithContext(profile.contextId, profile.id)) {
             historyDao.deleteByContext(profile.contextId)
+            sitePermissionDao?.deleteByContext(profile.contextId)
         }
         dao.deleteById(tabId)
         storageManager.deleteProfileDirectory(profile.profileDirName)
@@ -362,7 +368,38 @@ class TabProfileRepository(
     suspend fun clearHistoryForTab(tab: TabProfileEntity) {
         if (!hasOtherProfileWithContext(tab.contextId, tab.id)) {
             historyDao.deleteByContext(tab.contextId)
+            // Limpiar datos del contenedor también olvida los permisos
+            // recordados: la próxima petición vuelve a preguntar.
+            sitePermissionDao?.deleteByContext(tab.contextId)
         }
+    }
+
+    /**
+     * Decisión recordada de un permiso para contenedor+origen, o null si
+     * no hay ninguna (hay que preguntar; deny-by-default).
+     */
+    suspend fun storedSitePermission(
+        contextId: String,
+        origin: String,
+        permissionKey: String
+    ): Boolean? = sitePermissionDao?.getAllowed(contextId, origin, permissionKey)
+
+    /** Guarda "permitir siempre" / "bloquear" para contenedor+origen. */
+    suspend fun rememberSitePermission(
+        contextId: String,
+        origin: String,
+        permissionKey: String,
+        allowed: Boolean
+    ) {
+        sitePermissionDao?.upsert(
+            SitePermissionEntity(
+                contextId = contextId,
+                origin = origin,
+                permission = permissionKey,
+                allowed = allowed,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
     }
 
     suspend fun getAllContextIds(): Set<String> =

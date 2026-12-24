@@ -19,7 +19,7 @@ import java.io.File
 
 /**
  * Migraciones seguras: sin fallback destructivo, los saltos conocidos
- * (2 -> 3 -> 4 -> 5 -> 6) conservan los perfiles y un salto sin migración
+ * (2 -> 3 -> 4 -> 5 -> 6 -> 7) conservan los perfiles y un salto sin migración
  * falla sin borrar datos. La versión 2 fue la primera en el repo; la 3
  * agregó timezoneOverride, la 4 el health cacheado, la 5 history_entries
  * y la 6 site_permissions.
@@ -69,7 +69,7 @@ class BrowserDatabaseMigrationTest {
     @Test
     fun migrationsCoverKnownVersionsContiguously() {
         val jumps = BrowserDatabase.ALL_MIGRATIONS.map { it.startVersion to it.endVersion }
-        assertEquals(listOf(2 to 3, 3 to 4, 4 to 5, 5 to 6), jumps)
+        assertEquals(listOf(2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7), jumps)
     }
 
     @Test
@@ -175,6 +175,38 @@ class BrowserDatabaseMigrationTest {
                     "ctx-1", "https://otro.example", "geolocation"
                 )
             )
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun upgradePreservesProfilesAndAddsProxyBank() = runTest {
+        // Desde v2 hasta la actual: el perfil sobrevive y la tabla del
+        // banco (6 -> 7) existe, acepta proxies y rechaza duplicados.
+        createRawDatabase("migration-bank.db", userVersion = 2)
+        val db = Room.databaseBuilder(context, BrowserDatabase::class.java, "migration-bank.db")
+            .addMigrations(*BrowserDatabase.ALL_MIGRATIONS)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val profile = db.tabProfileDao().getProfileById("tab-1")
+            assertTrue(profile != null)
+            assertEquals("10.0.0.9", profile!!.proxyHost)
+            val entry = com.example.data.SavedProxyEntity(
+                label = "US",
+                proxyType = "SOCKS5",
+                host = "10.0.0.9",
+                port = 1080,
+                username = "userA",
+                password = "secret"
+            )
+            assertTrue(db.proxyBankDao().insert(entry) > 0)
+            // Duplicado exacto: índice único, insert ignorado.
+            assertEquals(-1L, db.proxyBankDao().insert(entry))
+            val all = db.proxyBankDao().getAllSync()
+            assertEquals(1, all.size)
+            assertEquals("US", all[0].label)
         } finally {
             db.close()
         }

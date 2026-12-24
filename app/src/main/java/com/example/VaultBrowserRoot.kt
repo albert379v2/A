@@ -43,6 +43,7 @@ import com.example.ui.components.ContextMenuDialog
 import com.example.ui.components.HistoryDialog
 import com.example.ui.components.CloseTabConfirmDialog
 import com.example.ui.components.NewTabSetupDialog
+import com.example.ui.components.ProxyBankDialog
 import com.example.ui.components.RenameTabDialog
 import com.example.ui.components.SessionHealthDialog
 import com.example.ui.components.SitePermissionDialog
@@ -74,6 +75,8 @@ internal fun VaultBrowserRoot(
     val sessionHealthReport by viewModel.sessionHealthReport.collectAsStateWithLifecycle()
     val historyProfile by viewModel.historyProfile.collectAsStateWithLifecycle()
     val historyEntries by viewModel.historyEntries.collectAsStateWithLifecycle()
+    val savedProxies by viewModel.savedProxies.collectAsStateWithLifecycle()
+    val showProxyBank by viewModel.showProxyBank.collectAsStateWithLifecycle()
     val activeTab = uiState.activeTab
     val activeLiveState = activeTab?.let { uiState.liveStates[it.id] } ?: TabLiveState()
     // Fullscreen DOM de la pestaña visible: sin barra superior y con las
@@ -256,6 +259,9 @@ internal fun VaultBrowserRoot(
                 onOpenHistory = {
                     activeTab?.let { viewModel.openHistory(it) }
                 },
+                onOpenProxyBank = {
+                    viewModel.openProxyBank()
+                },
                 onShareLink = {
                     val url = activeLiveState.url.ifBlank { activeTab?.currentUrl.orEmpty() }
                     if (url.startsWith("http://", true) || url.startsWith("https://", true)) {
@@ -397,7 +403,11 @@ internal fun VaultBrowserRoot(
                     },
                     onReturnToActiveTab = {
                         viewModel.setTabGridVisible(false)
-                    }
+                    },
+                    onOpenProxyBank = {
+                        viewModel.openProxyBank()
+                    },
+                    savedProxyCount = savedProxies.size
                 )
             }
         }
@@ -411,6 +421,10 @@ internal fun VaultBrowserRoot(
                     viewModel.saveFullTabConfiguration(tab.id, updatedConfig) { updated ->
                         engineManager.applyUpdatedProfile(updated, reloadPage = true)
                     }
+                },
+                savedProxies = savedProxies,
+                onSaveProxyToBank = { entry ->
+                    viewModel.saveProxyToBank(entry, isEdit = false)
                 },
                 onAnalyzeSession = { candidate ->
                     viewModel.openSessionHealth(candidate) { target ->
@@ -480,6 +494,10 @@ internal fun VaultBrowserRoot(
             NewTabSetupDialog(
                 suggestedSlot = slot,
                 onDismiss = { viewModel.dismissNewTabSetup() },
+                savedProxies = savedProxies,
+                onSaveProxyToBank = { entry ->
+                    viewModel.saveProxyToBank(entry, isEdit = false)
+                },
                 onCreateTab = { config ->
                     viewModel.createNewTabWithConfig(config) { created ->
                         engineManager.ensureTabSession(created, activity, makeActive = true)
@@ -487,6 +505,28 @@ internal fun VaultBrowserRoot(
                         viewModel.ensureInitialHealthCheckIfNeeded(created) { target ->
                             engineManager.runBackgroundCheckMyIp(target, activity)
                         }
+                    }
+                }
+            )
+        }
+
+        // Banco de proxies: copias independientes de los perfiles.
+        if (showProxyBank) {
+            ProxyBankDialog(
+                entries = savedProxies,
+                onDismiss = { viewModel.dismissProxyBank() },
+                onSave = { entry, isEdit ->
+                    viewModel.saveProxyToBank(entry, isEdit)
+                },
+                onDelete = { entry -> viewModel.deleteProxyFromBank(entry) },
+                onImport = { entries -> viewModel.importProxiesToBank(entries) },
+                onCopyExport = { text ->
+                    copyToClipboard(activity, text)
+                    scope.launch {
+                        snackbarHostState.showSnackbar(
+                            "Banco copiado. Contiene credenciales: " +
+                                "pégalo solo donde confíes."
+                        )
                     }
                 }
             )

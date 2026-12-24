@@ -96,7 +96,9 @@ fun TabConfigDialog(
     tab: TabProfileEntity,
     onDismiss: () -> Unit,
     onSave: (NewTabProfileConfig) -> Unit,
-    onAnalyzeSession: ((TabProfileEntity) -> Unit)? = null
+    onAnalyzeSession: ((TabProfileEntity) -> Unit)? = null,
+    savedProxies: List<com.example.data.SavedProxyEntity> = emptyList(),
+    onSaveProxyToBank: (com.example.data.SavedProxyEntity) -> Unit = {}
 ) {
     val initialProxy = tab.toProxyConfig()
     var label by remember(tab.id) { mutableStateOf(tab.label) }
@@ -121,6 +123,8 @@ fun TabConfigDialog(
     var validationError by remember { mutableStateOf<String?>(null) }
     var testingProxy by remember(tab.id) { mutableStateOf(false) }
     var proxyTestResult by remember(tab.id) { mutableStateOf<ProxyTestResult?>(null) }
+    var showProxyBankPicker by remember { mutableStateOf(false) }
+    var bankFeedback by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -417,6 +421,40 @@ fun TabConfigDialog(
                     }
                 }
 
+                OutlinedButton(
+                    onClick = { showProxyBankPicker = true },
+                    border = BorderStroke(1.dp, AmberProxy.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("select_proxy_from_bank_button")
+                ) {
+                    Text(
+                        "Seleccionar del banco (${savedProxies.size} disp.)",
+                        color = AmberProxy
+                    )
+                }
+
+                if (showProxyBankPicker) {
+                    ProxyBankPickerDialog(
+                        entries = savedProxies,
+                        onDismiss = { showProxyBankPicker = false },
+                        onSelect = { entry ->
+                            // Solo rellena el formulario; no guarda el perfil.
+                            val fields =
+                                com.example.data.ProxyBankRules.formFieldsFrom(entry)
+                            proxyType = fields.type
+                            host = fields.host
+                            portText = fields.portText
+                            username = fields.username
+                            password = fields.password
+                            validationError = null
+                            proxyTestResult = null
+                            bankFeedback = null
+                            showProxyBankPicker = false
+                        }
+                    )
+                }
+
                 AnimatedVisibility(visible = proxyType != ProxyType.DIRECT) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -666,6 +704,47 @@ fun TabConfigDialog(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Analizar sesión (IP y navegador)", color = CyberTeal)
+                    }
+                }
+
+                if (proxyType != ProxyType.DIRECT) {
+                    OutlinedButton(
+                        onClick = {
+                            val parsed = ProxyConfig.parseInput(
+                                selectedType = proxyType,
+                                rawHost = host,
+                                rawPortText = portText,
+                                rawUsername = username,
+                                rawPassword = password
+                            ).getOrElse { err ->
+                                validationError = err.message ?: "Proxy inválido."
+                                return@OutlinedButton
+                            }
+                            onSaveProxyToBank(
+                                com.example.data.SavedProxyEntity(
+                                    label = "",
+                                    proxyType = parsed.type.name,
+                                    host = parsed.host,
+                                    port = parsed.port,
+                                    username = parsed.username,
+                                    password = parsed.password
+                                )
+                            )
+                            bankFeedback =
+                                "Guardando en el banco (si ya existía, no se duplica)."
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("save_proxy_to_bank_button")
+                    ) {
+                        Text("Guardar en el banco", color = SlateTextSecondary)
+                    }
+                    bankFeedback?.let { feedback ->
+                        Text(
+                            feedback,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateTextMuted
+                        )
                     }
                 }
 

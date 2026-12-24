@@ -2,6 +2,7 @@ package com.example.data
 
 import android.graphics.Bitmap
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import java.io.File
 
 class TabProfileRepository(
@@ -11,7 +12,9 @@ class TabProfileRepository(
     // Opcional para no romper construcciones existentes en tests; la app
     // siempre lo pasa. Sin él, los permisos no se recuerdan (se pregunta
     // cada vez, deny-by-default).
-    private val sitePermissionDao: SitePermissionDao? = null
+    private val sitePermissionDao: SitePermissionDao? = null,
+    // Opcional como sitePermissionDao: la app siempre lo pasa.
+    private val proxyBankDao: ProxyBankDao? = null
 ) {
     companion object {
         const val MAX_OPEN_TABS = 10
@@ -410,6 +413,56 @@ class TabProfileRepository(
             activeContextIds = activeContexts,
             wipeCaches = wipeCaches
         )
+    }
+
+    // --- Banco de proxies ---------------------------------------------
+    // Copias independientes de los perfiles: borrar del banco no afecta
+    // a perfiles que ya usan ese proxy.
+
+    val savedProxies: Flow<List<SavedProxyEntity>> =
+        proxyBankDao?.observeAll() ?: flowOf(emptyList())
+
+    /** Guarda uno nuevo; false si ya existía un duplicado. */
+    suspend fun addSavedProxy(entry: SavedProxyEntity): Boolean {
+        val dao = proxyBankDao ?: return false
+        val now = System.currentTimeMillis()
+        return dao.insert(
+            entry.copy(id = 0, createdAt = now, updatedAt = now)
+        ) != -1L
+    }
+
+    /** Importa la vista previa confirmada; devuelve cuántos entraron. */
+    suspend fun importSavedProxies(entries: List<SavedProxyEntity>): Int {
+        val dao = proxyBankDao ?: return 0
+        var inserted = 0
+        entries.forEach { entry ->
+            if (dao.insert(entry.copy(id = 0)) != -1L) inserted++
+        }
+        return inserted
+    }
+
+    suspend fun updateSavedProxy(entry: SavedProxyEntity): Boolean {
+        val dao = proxyBankDao ?: return false
+        // Si la edición choca con otro duplicado, el índice único lanza;
+        // se reporta como no guardado en vez de crashear.
+        return try {
+            dao.update(
+                id = entry.id,
+                label = entry.label,
+                proxyType = entry.proxyType,
+                host = entry.host,
+                port = entry.port,
+                username = entry.username,
+                password = entry.password,
+                updatedAt = System.currentTimeMillis()
+            ) > 0
+        } catch (e: android.database.sqlite.SQLiteConstraintException) {
+            false
+        }
+    }
+
+    suspend fun deleteSavedProxy(id: Long) {
+        proxyBankDao?.deleteById(id)
     }
 
     fun getProfileDirectory(profileDirName: String): File =

@@ -370,12 +370,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /**
-     * Opens a child tab for target="_blank" / window.open(). The child
-     * shares the source profile's context and proxy (see
-     * TabProfileRepository.createChildTab) and becomes the active tab.
-     * [onCreated] receives null when the window must be refused (tab
-     * limit or source gone); the caller then completes the GeckoResult
-     * with null so nothing loads in a different profile.
+     * Opens a child tab when the USER asks for one (long-press menu ->
+     * "Abrir en pestaña hija"). The child shares the source profile's
+     * context and proxy (see TabProfileRepository.createChildTab) and
+     * becomes the active tab; the caller then ensures its session.
+     * [onCreated] receives null when it must be refused (tab limit or
+     * source gone). Pages asking for a window on their own
+     * (target="_blank" / window.open()) no longer come through here:
+     * Option B loads those in the current tab (see
+     * GeckoEngineManager.onNewSession).
      */
     fun openChildTab(
         sourceTabId: String,
@@ -963,6 +966,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 }
+
 
 
 

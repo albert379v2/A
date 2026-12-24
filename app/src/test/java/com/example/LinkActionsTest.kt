@@ -2,9 +2,11 @@ package com.example
 
 import com.example.browser.ImageSaveMode
 import com.example.browser.LinkUriKind
+import com.example.browser.NewWindowAction
 import com.example.browser.classifyLinkUri
 import com.example.browser.imageSaveMode
 import com.example.browser.isOpenableInTab
+import com.example.browser.newWindowAction
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -40,6 +42,53 @@ class LinkActionsTest {
     }
 
     @Test
+    fun `automatic new windows load web urls in the current tab`() {
+        // Option B: target="_blank" / window.open() with a web URL
+        // navigates the current tab instead of spawning a child tab.
+        assertEquals(
+            NewWindowAction.LOAD_IN_CURRENT_TAB,
+            newWindowAction("https://www.etsy.com/your/purchases")
+        )
+        assertEquals(
+            NewWindowAction.LOAD_IN_CURRENT_TAB,
+            newWindowAction("http://example.com")
+        )
+        assertEquals(
+            NewWindowAction.LOAD_IN_CURRENT_TAB,
+            newWindowAction("HTTPS://EXAMPLE.COM/a?b=c")
+        )
+    }
+
+    @Test
+    fun `automatic new windows refuse external schemes`() {
+        assertEquals(NewWindowAction.REFUSE_EXTERNAL, newWindowAction("tel:+521234567890"))
+        assertEquals(NewWindowAction.REFUSE_EXTERNAL, newWindowAction("intent://scan"))
+        assertEquals(NewWindowAction.REFUSE_EXTERNAL, newWindowAction("market://details?id=x"))
+        assertEquals(NewWindowAction.REFUSE_EXTERNAL, newWindowAction("mailto:a@b.c"))
+    }
+
+    @Test
+    fun `automatic new windows refuse non-web payloads without replacing the page`() {
+        // window.open('') + document.write, data: and blob: must not
+        // replace the current page; they are refused with a notice.
+        assertEquals(NewWindowAction.REFUSE_UNSUPPORTED, newWindowAction("about:blank"))
+        assertEquals(NewWindowAction.REFUSE_UNSUPPORTED, newWindowAction("about:config"))
+        assertEquals(
+            NewWindowAction.REFUSE_UNSUPPORTED,
+            newWindowAction("data:text/html,<h1>hola</h1>")
+        )
+        assertEquals(
+            NewWindowAction.REFUSE_UNSUPPORTED,
+            newWindowAction("blob:https://example.com/abc")
+        )
+        assertEquals(NewWindowAction.REFUSE_UNSUPPORTED, newWindowAction(""))
+        assertEquals(NewWindowAction.REFUSE_UNSUPPORTED, newWindowAction(null))
+        // about: is neither an external app nor openable in a tab.
+        assertEquals(LinkUriKind.INVALID, classifyLinkUri("about:blank"))
+        assertFalse(isOpenableInTab("about:blank"))
+    }
+
+    @Test
     fun `image save mode keeps bytes inside the container routing`() {
         assertEquals(
             ImageSaveMode.FETCH_VIA_PROXY,
@@ -56,3 +105,4 @@ class LinkActionsTest {
         assertEquals(ImageSaveMode.BLOCKED, imageSaveMode(null))
     }
 }
+

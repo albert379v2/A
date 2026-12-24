@@ -1,6 +1,5 @@
 package com.example.browser
 
-import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 
 data class TabLiveState(
@@ -21,20 +20,6 @@ interface TabSessionListener {
     fun onSessionCrashed(tabId: String)
     fun onWebPrompt(request: WebPromptRequest)
     fun onProxyError(message: String)
-
-    /**
-     * A page asked for a new window (target="_blank" / window.open()).
-     * The implementer must complete [result] with a newly created session
-     * bound to a child tab of [sourceTabId] (same profile/context), or
-     * with null to refuse the window. Never complete it with a session
-     * from a different profile: that could load direct or through
-     * another tab's proxy.
-     */
-    fun onNewSessionRequested(
-        sourceTabId: String,
-        uri: String,
-        result: GeckoResult<GeckoSession>
-    )
 
     /** User-facing status (e.g. download saved), shown as a snackbar. */
     fun onStatusMessage(message: String)
@@ -75,3 +60,4 @@ interface TabSessionListener {
     /** La pestaña tiene sesión viva otra vez (despertó o se lanzó). */
     fun onTabLive(tabId: String) {}
 }
+

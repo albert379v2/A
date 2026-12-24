@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.content.ComponentCallbacks2
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -328,6 +329,18 @@ class MainActivity : ComponentActivity() {
                         applyFullScreen(tabId, fullScreen)
                     }
                 }
+
+                override fun onTabSuspended(tabId: String) {
+                    runOnUiThread {
+                        viewModel.onTabSuspended(tabId)
+                    }
+                }
+
+                override fun onTabLive(tabId: String) {
+                    runOnUiThread {
+                        viewModel.onTabLive(tabId)
+                    }
+                }
             }
         )
 
@@ -358,6 +371,29 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    /**
+     * Presión de memoria: dormir pestañas de fondo (presión alta deja
+     * solo la visible) y soltar las miniaturas en memoria. Los
+     * perfiles archivados ya duermen en disco y no se tocan.
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::engineManager.isInitialized) {
+            engineManager.onTrimMemory(level)
+        }
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            viewModel.releaseThumbnails()
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        if (::engineManager.isInitialized) {
+            engineManager.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+        }
+        viewModel.releaseThumbnails()
     }
 
     override fun onDestroy() {

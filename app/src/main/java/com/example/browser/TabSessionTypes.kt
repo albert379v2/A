@@ -64,4 +64,14 @@ interface TabSessionListener {
 
     /** The page entered (true) or exited (false) DOM fullscreen. */
     fun onFullScreenChanged(tabId: String, fullScreen: Boolean)
+
+    /**
+     * La pestaña se durmió para ahorrar memoria: su sesión Gecko se
+     * cerró y su estado quedó en memoria. Sigue activa (no archivada)
+     * y despertará al seleccionarla.
+     */
+    fun onTabSuspended(tabId: String) {}
+
+    /** La pestaña tiene sesión viva otra vez (despertó o se lanzó). */
+    fun onTabLive(tabId: String) {}
 }

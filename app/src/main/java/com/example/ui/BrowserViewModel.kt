@@ -50,6 +50,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val showTabGridFlow = MutableStateFlow(true)
     private val liveStatesFlow = MutableStateFlow<Map<String, TabLiveState>>(emptyMap())
     private val thumbnailsFlow = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
+    // Pestañas activas dormidas por ahorro de memoria: sin sesión Gecko
+    // viva, pero no archivadas. Despiertan al seleccionarse.
+    private val suspendedTabIdsFlow = MutableStateFlow<Set<String>>(emptySet())
     private val editingTabFlow = MutableStateFlow<TabProfileEntity?>(null)
     private val renamingTabFlow = MutableStateFlow<TabProfileEntity?>(null)
     private val closingTabFlow = MutableStateFlow<TabProfileEntity?>(null)
@@ -92,7 +95,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val launchedTabIds: Set<String>,
         val showTabGrid: Boolean,
         val liveStates: Map<String, TabLiveState>,
-        val thumbnails: Map<String, Bitmap>
+        val thumbnails: Map<String, Bitmap>,
+        val suspendedTabIds: Set<String>
     )
 
     private data class ModalSlices(
@@ -107,12 +111,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     )
 
     private val navigationSlicesFlow = combine(
-        activeTabIdFlow,
-        launchedTabIdsFlow,
-        showTabGridFlow,
-        liveStatesFlow,
-        thumbnailsFlow
-    ) { a, launched, g, l, t -> NavigationSlices(a, launched, g, l, t) }
+        combine(
+            activeTabIdFlow,
+            launchedTabIdsFlow,
+            showTabGridFlow,
+            liveStatesFlow,
+            thumbnailsFlow
+        ) { a, launched, g, l, t -> NavigationSlices(a, launched, g, l, t, emptySet()) },
+        suspendedTabIdsFlow
+    ) { nav, suspended -> nav.copy(suspendedTabIds = suspended) }
 
     private val modalSlicesFlow = combine(
         combine(editingTabFlow, renamingTabFlow, closingTabFlow, newTabSetupSlotFlow) { e, r, c, n ->
@@ -180,6 +187,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             showTabGrid = nav.showTabGrid || resolvedActiveId == null || openTabs.isEmpty(),
             liveStates = nav.liveStates,
             thumbnails = nav.thumbnails,
+            suspendedTabIds = nav.suspendedTabIds
+                .filter { id -> openTabs.any { it.id == id } }.toSet(),
             editingTab = modal.editingTab,
             renamingTab = modal.renamingTab,
             closingTabConfirmation = modal.closingTab,
@@ -197,21 +206,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         viewModelScope.launch {
-            val existingOpen = try {
+            try {
                 repository.loadExistingProfiles()
             } catch (e: IllegalStateException) {
                 onDatabaseError(e)
                 return@launch
             }
-            val loadedThumbs = HashMap<String, Bitmap>()
-            existingOpen.forEach { tab ->
-                repository.loadThumbnail(tab.profileDirName)?.let { bmp ->
-                    loadedThumbs[tab.id] = bmp
-                }
-            }
-            if (loadedThumbs.isNotEmpty()) {
-                thumbnailsFlow.update { it + loadedThumbs }
-            }
+            // Miniaturas bajo demanda: no precargar todos los Bitmap al
+            // arrancar. Se cargan de disco cuando la cuadrícula se
+            // muestra (ensureThumbnailsLoaded) y se sueltan ante
+            // presión de memoria (releaseThumbnails).
             // Do not auto-start any profile: always display the profile menu on launch.
             activeTabIdFlow.value = null
             showTabGridFlow.value = true
@@ -231,6 +235,44 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (visible) {
             findInPageFlow.value = FindInPageState()
         }
+    }
+
+    fun onTabSuspended(tabId: String) {
+        suspendedTabIdsFlow.update { it + tabId }
+    }
+
+    fun onTabLive(tabId: String) {
+        suspendedTabIdsFlow.update { it - tabId }
+    }
+
+    /**
+     * Carga de disco solo las miniaturas que faltan, al mostrar la
+     * cuadrícula. La caché en memoria queda acotada a las pestañas
+     * abiertas (máx. 10) y decodificada a tamaño de tarjeta.
+     */
+    fun ensureThumbnailsLoaded(tabs: List<TabProfileEntity>) {
+        val missing = tabs.filter { it.id !in thumbnailsFlow.value }
+        if (missing.isEmpty()) return
+        viewModelScope.launch {
+            val loaded = HashMap<String, Bitmap>()
+            missing.forEach { tab ->
+                repository.loadThumbnail(tab.profileDirName)?.let { bmp ->
+                    loaded[tab.id] = bmp
+                }
+            }
+            if (loaded.isNotEmpty()) {
+                thumbnailsFlow.update { current ->
+                    (current + loaded).filterKeys { id ->
+                        tabs.any { it.id == id } || id in current
+                    }
+                }
+            }
+        }
+    }
+
+    /** Suelta las miniaturas en memoria ante presión de memoria. */
+    fun releaseThumbnails() {
+        thumbnailsFlow.value = emptyMap()
     }
 
     fun saveCapturedThumbnail(tabId: String, profileDirName: String, rawBitmap: Bitmap) {

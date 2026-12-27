@@ -459,6 +459,42 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /**
+     * Clona el perfil en un contenedor nuevo e independiente (sin sesión
+     * ni historial del origen). El clon queda en disco; abrirlo respeta
+     * el límite de pestañas como cualquier restauración.
+     */
+    fun cloneProfile(tab: TabProfileEntity) {
+        viewModelScope.launch {
+            val clone = repository.cloneProfile(tab)
+            statusMessageFlow.value = if (clone != null) {
+                "Perfil clonado como \"${clone.label}\" en disco: " +
+                    "contenedor nuevo, sin la sesión del original"
+            } else {
+                "No se pudo clonar: el perfil ya no existe"
+            }
+        }
+    }
+
+    /** Carpeta/etiquetas/estado/fijado desde la lista de perfiles. */
+    fun saveOrganization(
+        tabId: String,
+        folderName: String,
+        tagsInput: String,
+        statusLabel: String,
+        isPinned: Boolean
+    ) {
+        viewModelScope.launch {
+            repository.updateOrganization(
+                tabId = tabId,
+                folderName = folderName,
+                tagsInput = tagsInput,
+                statusLabel = statusLabel,
+                isPinned = isPinned
+            )
+        }
+    }
+
     fun clearActiveTabData(tab: TabProfileEntity, onCleared: () -> Unit) {
         viewModelScope.launch {
             repository.clearHistoryForTab(tab)
@@ -889,7 +925,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun restoreArchivedProfile(tabId: String, onRestored: (TabProfileEntity) -> Unit) {
         viewModelScope.launch {
-            val restored = repository.restoreArchivedProfile(tabId) ?: return@launch
+            val restored = repository.restoreArchivedProfile(tabId)
+            if (restored == null) {
+                // Casi siempre es el límite de pestañas abiertas: decirlo
+                // en vez de que el botón play no haga nada visible.
+                statusMessageFlow.value =
+                    getApplication<Application>().getString(R.string.tab_limit_reached)
+                return@launch
+            }
             repository.loadThumbnail(restored.profileDirName)?.let { bmp ->
                 thumbnailsFlow.update { it + (restored.id to bmp) }
             }

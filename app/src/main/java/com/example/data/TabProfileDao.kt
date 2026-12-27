@@ -136,6 +136,23 @@ interface TabProfileDao {
     )
     suspend fun restoreProfile(id: String, sortOrder: Int, lastAccessedAt: Long): Int
 
+    /**
+     * Organización de la lista (carpeta/etiquetas/estado/fijado). No toca
+     * lastAccessedAt: organizar no debe reordenar los perfiles en disco.
+     */
+    @Query(
+        "UPDATE tab_profiles SET folderName = :folderName, " +
+            "tagsCsv = :tagsCsv, statusLabel = :statusLabel, " +
+            "isPinned = :isPinned WHERE id = :id"
+    )
+    suspend fun updateOrganization(
+        id: String,
+        folderName: String,
+        tagsCsv: String,
+        statusLabel: String,
+        isPinned: Boolean
+    ): Int
+
     @Query("DELETE FROM tab_profiles WHERE id = :id")
     suspend fun deleteById(id: String)
 }

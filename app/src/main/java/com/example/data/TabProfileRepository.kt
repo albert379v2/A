@@ -135,11 +135,75 @@ class TabProfileRepository(
             sortOrder = (openTabs.maxOfOrNull { it.sortOrder } ?: 0) + 1,
             lastAccessedAt = System.currentTimeMillis(),
             cachedHealthJson = "",
-            cachedHealthAt = 0L
+            cachedHealthAt = 0L,
+            // Hereda carpeta/etiquetas/estado del origen, pero no el
+            // fijado: fijar es del perfil, no de cada pestaña hija.
+            isPinned = false
         )
         storageManager.ensureProfileDirectory(child.profileDirName, child.contextId)
         dao.upsert(child)
         return child
+    }
+
+    /**
+     * Clona un perfil: copia su configuración (proxy, dispositivo,
+     * idioma, zona, incógnito, carpeta/etiquetas/estado) en un contenedor
+     * NUEVO e independiente, con semilla nueva y sin fijar. No comparte
+     * cookies, historial ni permisos con el origen y no clona la sesión
+     * iniciada: al abrirlo arranca en la página de inicio, como un perfil
+     * recién creado. Queda en disco (isOpen = false) para no consumir un
+     * lugar del límite de pestañas abiertas; se abre con play/restaurar,
+     * que sí respeta ese límite.
+     */
+    suspend fun cloneProfile(source: TabProfileEntity): TabProfileEntity? {
+        // Re-read: el clon copia la configuración tal como está guardada.
+        val freshSource = dao.getProfileById(source.id) ?: return null
+        val nextSlot = suggestNextSlotNumber()
+        val tabId = "tab_$nextSlot"
+        val uniqueSuffix = java.lang.Long.toString(System.currentTimeMillis(), 36) +
+            kotlin.random.Random.nextInt(100, 999).toString(36)
+        val clone = freshSource.copy(
+            id = tabId,
+            slotNumber = nextSlot,
+            label = ProfileOrganization.cloneLabel(freshSource.label),
+            currentUrl = DEFAULT_HOME_URL,
+            pageTitle = if (freshSource.isIncognito) {
+                "Incógnito · Nueva pestaña"
+            } else {
+                "Nueva pestaña"
+            },
+            contextId = "ctx_${nextSlot}_$uniqueSuffix",
+            profileDirName = tabId,
+            fingerprintSeed = kotlin.random.Random.nextInt(10000, 999999),
+            isOpen = false,
+            sortOrder = 0,
+            lastAccessedAt = System.currentTimeMillis(),
+            cachedHealthJson = "",
+            cachedHealthAt = 0L,
+            isPinned = false
+        )
+        storageManager.ensureProfileDirectory(clone.profileDirName, clone.contextId)
+        dao.upsert(clone)
+        return clone
+    }
+
+    /** Guarda carpeta/etiquetas/estado/fijado normalizados. */
+    suspend fun updateOrganization(
+        tabId: String,
+        folderName: String,
+        tagsInput: String,
+        statusLabel: String,
+        isPinned: Boolean
+    ): TabProfileEntity? {
+        val rows = dao.updateOrganization(
+            id = tabId,
+            folderName = ProfileOrganization.normalizeFolder(folderName),
+            tagsCsv = ProfileOrganization.formatTags(tagsInput),
+            statusLabel = ProfileOrganization.normalizeStatus(statusLabel),
+            isPinned = isPinned
+        )
+        if (rows == 0) return null
+        return dao.getProfileById(tabId)
     }
 
     /** True if another profile row still uses [contextId] (child tabs share it). */

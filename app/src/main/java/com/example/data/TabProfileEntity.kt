@@ -29,7 +29,14 @@ data class TabProfileEntity(
     val sortOrder: Int = 0,
     val lastAccessedAt: Long = System.currentTimeMillis(),
     val cachedHealthJson: String = "",
-    val cachedHealthAt: Long = 0L
+    val cachedHealthAt: Long = 0L,
+    // Organización de la lista de perfiles (rediseño PR 1): carpeta libre
+    // opcional, etiquetas separadas por comas, estado corto y fijado.
+    // Solo presentación/orden; no afectan contenedor, proxy ni sesión.
+    val folderName: String = "",
+    val tagsCsv: String = "",
+    val statusLabel: String = "",
+    val isPinned: Boolean = false
 ) {
     fun toProxyConfig(): ProxyConfig = ProxyConfig(
         type = ProxyType.fromString(proxyType),

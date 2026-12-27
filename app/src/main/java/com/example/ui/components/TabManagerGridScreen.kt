@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,38 +20,50 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -61,7 +72,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.browser.CachedHealthBundle
 import com.example.browser.TabLiveState
+import com.example.data.ProfileOrganization
 import com.example.data.TabProfileEntity
 import com.example.data.TabProfileRepository
 import com.example.ui.theme.AmberProxy
@@ -69,7 +82,6 @@ import com.example.ui.theme.CoralAlert
 import com.example.ui.theme.CyberTeal
 import com.example.ui.theme.ElevatedContainer
 import com.example.ui.theme.HairlineBorder
-import com.example.ui.theme.HighestContainer
 import com.example.ui.theme.MidnightSurface
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.OnCyberTeal
@@ -78,6 +90,16 @@ import com.example.ui.theme.SlateTextPrimary
 import com.example.ui.theme.SlateTextSecondary
 import com.example.ui.theme.TealContainer
 
+/**
+ * Lista principal de perfiles (rediseño PR 1, inspiración de layout tipo
+ * GoLogin): filas limpias con nombre, país conocido del último diagnóstico,
+ * chips de estado/etiquetas/carpeta, play para abrir y stop para cerrar,
+ * buscador y filtro por carpeta. La miniatura y el título/URL recordados
+ * siguen visibles en la fila: identificar perfiles es decisión del usuario.
+ *
+ * El editor completo por secciones es el PR 2; aquí organizar es un
+ * diálogo corto (carpeta, etiquetas, estado, fijado).
+ */
 @Composable
 fun TabManagerGridScreen(
     openTabs: List<TabProfileEntity>,
@@ -99,9 +121,35 @@ fun TabManagerGridScreen(
     onReturnToActiveTab: () -> Unit,
     onOpenProxyBank: () -> Unit = {},
     savedProxyCount: Int = 0,
+    onCloneProfile: (TabProfileEntity) -> Unit = {},
+    onSaveOrganization: (
+        tab: TabProfileEntity,
+        folderName: String,
+        tagsInput: String,
+        statusLabel: String,
+        isPinned: Boolean
+    ) -> Unit = { _, _, _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val barrierInteractionSource = remember { MutableInteractionSource() }
+    var query by remember { mutableStateOf("") }
+    // null = todas las carpetas, "" = sin carpeta, otro = esa carpeta.
+    var selectedFolder by remember { mutableStateOf<String?>(null) }
+    var organizingTab by remember { mutableStateOf<TabProfileEntity?>(null) }
+
+    val allProfiles = openTabs + archivedProfiles
+    val folders = remember(allProfiles) { ProfileOrganization.foldersOf(allProfiles) }
+    val visibleOpen = remember(openTabs, query, selectedFolder) {
+        ProfileOrganization.sortPinnedFirst(
+            ProfileOrganization.filterProfiles(openTabs, query, selectedFolder)
+        )
+    }
+    val visibleArchived = remember(archivedProfiles, query, selectedFolder) {
+        ProfileOrganization.sortPinnedFirst(
+            ProfileOrganization.filterProfiles(archivedProfiles, query, selectedFolder)
+        )
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -114,7 +162,7 @@ fun TabManagerGridScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Grid Header Bar
+        // Header: título, contadores, banco de proxies y crear perfil.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -136,42 +184,28 @@ fun TabManagerGridScreen(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = if (canCreateNewTab) com.example.ui.theme.ChromeBlueContainer else AmberProxy.copy(alpha = 0.2f)
+                        color = if (canCreateNewTab) {
+                            com.example.ui.theme.ChromeBlueContainer
+                        } else {
+                            AmberProxy.copy(alpha = 0.2f)
+                        }
                     ) {
                         Text(
                             text = "${openTabs.size} / ${TabProfileRepository.MAX_OPEN_TABS} activas",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (canCreateNewTab) com.example.ui.theme.ChromeBlue else AmberProxy,
+                            color = if (canCreateNewTab) {
+                                com.example.ui.theme.ChromeBlue
+                            } else {
+                                AmberProxy
+                            },
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
                     if (suspendedTabIds.isNotEmpty()) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = ElevatedContainer,
-                            border = BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.6f))
-                        ) {
-                            Text(
-                                text = "${suspendedTabIds.size} dormidas",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SlateTextSecondary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                            )
-                        }
+                        CounterChip("${suspendedTabIds.size} dormidas")
                     }
                     if (archivedProfiles.isNotEmpty()) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = ElevatedContainer,
-                            border = BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.6f))
-                        ) {
-                            Text(
-                                text = "${archivedProfiles.size} en disco",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SlateTextSecondary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                            )
-                        }
+                        CounterChip("${archivedProfiles.size} en disco")
                     }
                 }
                 if (!canCreateNewTab) {
@@ -289,152 +323,257 @@ fun TabManagerGridScreen(
                 }
             }
         } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                if (openTabs.isNotEmpty()) {
-                    items(openTabs, key = { it.id }) { tab ->
-                        val live = liveStates[tab.id]
-                        val thumb = thumbnails[tab.id]
-                        TabGridCard(
-                            tab = tab,
-                            liveState = live,
-                            thumbnail = thumb,
-                            isActive = tab.id == activeTabId,
-                            isLaunched = tab.id in launchedTabIds,
-                            isSuspended = tab.id in suspendedTabIds,
-                            onSelect = { onSelectTab(tab) },
-                            onClose = { onRequestCloseTab(tab) },
-                            onEditConfig = { onEditTabConfig(tab) }
+            // Buscador por nombre, etiqueta, carpeta o estado.
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Buscar perfil o etiqueta") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = SlateTextMuted
+                    )
+                },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .testTag("profile_search_field")
+            )
+
+            // Filtro por carpeta.
+            if (folders.isNotEmpty()) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    item {
+                        FolderChip(
+                            label = "Todas",
+                            selected = selectedFolder == null,
+                            onClick = { selectedFolder = null }
+                        )
+                    }
+                    item {
+                        FolderChip(
+                            label = "Sin carpeta",
+                            selected = selectedFolder == "",
+                            onClick = { selectedFolder = "" }
+                        )
+                    }
+                    items(folders, key = { it }) { folder ->
+                        FolderChip(
+                            label = folder,
+                            selected = selectedFolder.equals(folder, ignoreCase = true),
+                            onClick = { selectedFolder = folder }
                         )
                     }
                 }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
 
-                if (archivedProfiles.isNotEmpty()) {
-                    item(span = { GridItemSpan(2) }) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = if (openTabs.isNotEmpty()) 14.dp else 4.dp, bottom = 4.dp)
-                        ) {
+            if (visibleOpen.isEmpty() && visibleArchived.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Ningún perfil coincide con la búsqueda o la carpeta.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SlateTextSecondary
+                    )
+                }
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(visibleOpen, key = { it.id }) { tab ->
+                        ProfileRow(
+                            tab = tab,
+                            liveState = liveStates[tab.id],
+                            thumbnail = thumbnails[tab.id],
+                            isActive = tab.id == activeTabId,
+                            isLaunched = tab.id in launchedTabIds,
+                            isSuspended = tab.id in suspendedTabIds,
+                            isArchived = false,
+                            onPlay = { onSelectTab(tab) },
+                            onStop = { onRequestCloseTab(tab) },
+                            onOrganize = { organizingTab = tab },
+                            onClone = { onCloneProfile(tab) },
+                            onEditConfig = { onEditTabConfig(tab) },
+                            onDelete = null
+                        )
+                    }
+
+                    if (visibleArchived.isNotEmpty()) {
+                        item(key = "archived_header") {
                             Text(
                                 text = stringResource(R.string.restore_archived_title),
                                 style = MaterialTheme.typography.titleSmall,
                                 color = SlateTextSecondary,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
+                                modifier = Modifier.padding(
+                                    start = 4.dp, top = 14.dp, bottom = 2.dp
+                                )
                             )
                         }
-                    }
-
-                    items(archivedProfiles, key = { "archived_${it.id}" }) { archived ->
-                        ArchivedProfileCard(
-                            profile = archived,
-                            canRestore = canCreateNewTab,
-                            onRestore = { onRestoreArchived(archived) },
-                            onEdit = { onEditArchived(archived) },
-                            onDelete = { onDeleteArchived(archived) }
-                        )
+                        items(visibleArchived, key = { "archived_${it.id}" }) { archived ->
+                            ProfileRow(
+                                tab = archived,
+                                liveState = null,
+                                thumbnail = thumbnails[archived.id],
+                                isActive = false,
+                                isLaunched = false,
+                                isSuspended = false,
+                                isArchived = true,
+                                onPlay = { onRestoreArchived(archived) },
+                                onStop = { onRestoreArchived(archived) },
+                                onOrganize = { organizingTab = archived },
+                                onClone = { onCloneProfile(archived) },
+                                onEditConfig = { onEditArchived(archived) },
+                                onDelete = { onDeleteArchived(archived) }
+                            )
+                        }
                     }
                 }
             }
         }
     }
+
+    organizingTab?.let { tab ->
+        OrganizeProfileDialog(
+            tab = tab,
+            existingFolders = folders,
+            onDismiss = { organizingTab = null },
+            onSave = { folder, tags, status, pinned ->
+                onSaveOrganization(tab, folder, tags, status, pinned)
+                organizingTab = null
+            }
+        )
+    }
 }
 
 @Composable
-private fun TabGridCard(
+private fun CounterChip(text: String) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = ElevatedContainer,
+        border = BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.6f))
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = SlateTextSecondary,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+        )
+    }
+}
+
+@Composable
+private fun FolderChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(label, maxLines = 1) },
+        leadingIcon = {
+            Icon(
+                imageVector = Icons.Rounded.FolderOpen,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+        },
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = TealContainer,
+            selectedLabelColor = CyberTeal,
+            selectedLeadingIconColor = CyberTeal
+        )
+    )
+}
+
+@Composable
+private fun SmallChip(text: String, containerColor: androidx.compose.ui.graphics.Color, contentColor: androidx.compose.ui.graphics.Color) {
+    Surface(shape = RoundedCornerShape(6.dp), color = containerColor) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+        )
+    }
+}
+
+@Composable
+private fun ProfileRow(
     tab: TabProfileEntity,
     liveState: TabLiveState?,
     thumbnail: Bitmap?,
     isActive: Boolean,
     isLaunched: Boolean,
-    isSuspended: Boolean = false,
-    onSelect: () -> Unit,
-    onClose: () -> Unit,
-    onEditConfig: () -> Unit
+    isSuspended: Boolean,
+    isArchived: Boolean,
+    onPlay: () -> Unit,
+    onStop: () -> Unit,
+    onOrganize: () -> Unit,
+    onClone: () -> Unit,
+    onEditConfig: () -> Unit,
+    onDelete: (() -> Unit)?
 ) {
     val proxyConfig = tab.toProxyConfig()
     val hasProxy = proxyConfig.isConfigured
     val devicePreset = tab.toDevicePreset()
     val pageTitle = liveState?.title?.takeIf { it.isNotBlank() } ?: tab.pageTitle
     val pageUrl = liveState?.url?.takeIf { it.isNotBlank() } ?: tab.currentUrl
+    val tags = remember(tab.tagsCsv) { ProfileOrganization.parseTags(tab.tagsCsv) }
+    // País del último diagnóstico guardado: sin conexión nueva al listar.
+    val countryLabel = remember(tab.cachedHealthJson) {
+        if (tab.cachedHealthJson.isBlank()) {
+            ""
+        } else {
+            val fastIp = CachedHealthBundle.fromJsonString(tab.cachedHealthJson)?.fastIp
+            listOfNotNull(
+                fastIp?.countryCode?.takeIf { it.isNotBlank() },
+                fastIp?.country?.takeIf { it.isNotBlank() }
+            ).firstOrNull() ?: ""
+        }
+    }
+    val running = isLaunched && !isSuspended && !isArchived
+    var menuExpanded by remember { mutableStateOf(false) }
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = ElevatedContainer,
+        shape = RoundedCornerShape(14.dp),
+        color = if (isArchived) MidnightSurface else ElevatedContainer,
         border = BorderStroke(
             width = if (isActive) 2.dp else 1.dp,
-            color = if (isActive) com.example.ui.theme.ChromeBlue else HairlineBorder
+            color = if (isActive) {
+                com.example.ui.theme.ChromeBlue
+            } else {
+                HairlineBorder.copy(alpha = 0.7f)
+            }
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onSelect)
-            .testTag("tab_card_${tab.id}")
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onPlay)
+            .testTag(if (isArchived) "archived_card_${tab.id}" else "tab_card_${tab.id}")
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // Card Header: Custom Label + Close X
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(if (isActive) TealContainer.copy(alpha = 0.45f) else HighestContainer)
-                    .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(if (hasProxy) AmberProxy else CyberTeal)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = tab.label,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                    color = SlateTextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-
-                IconButton(
-                    onClick = onEditConfig,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .testTag("tab_card_settings_${tab.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Tune,
-                        contentDescription = stringResource(R.string.cd_tab_settings),
-                        tint = SlateTextSecondary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = onClose,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .testTag("tab_card_close_${tab.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = stringResource(R.string.cd_close_tab),
-                        tint = CoralAlert,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            // Bitmap Thumbnail Preview
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Miniatura recordada (también en incógnito, para identificar).
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1.15f)
+                    .size(width = 64.dp, height = 48.dp)
+                    .clip(RoundedCornerShape(8.dp))
                     .background(ObsidianBg),
                 contentAlignment = Alignment.Center
             ) {
@@ -447,207 +586,290 @@ private fun TabGridCard(
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Language,
-                            contentDescription = null,
-                            tint = SlateTextMuted,
-                            modifier = Modifier.size(30.dp)
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = pageUrl.removePrefix("https://").removePrefix("http://"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SlateTextMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                // Bottom-left isolated folder badge
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = ObsidianBg.copy(alpha = 0.86f),
-                    border = BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.7f)),
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(6.dp)
-                ) {
-                    Text(
-                        text = tab.profileDirName,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SlateTextSecondary,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-
-                // Bottom-right session memory state badge
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = if (isLaunched && !isSuspended) TealContainer.copy(alpha = 0.9f) else ObsidianBg.copy(alpha = 0.86f),
-                    border = BorderStroke(
-                        1.dp,
-                        if (isLaunched && !isSuspended) CyberTeal.copy(alpha = 0.6f) else HairlineBorder.copy(alpha = 0.7f)
-                    ),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(6.dp)
-                ) {
-                    Text(
-                        text = when {
-                            isSuspended -> "Dormida"
-                            isLaunched -> "Activa"
-                            else -> "Listo"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isLaunched && !isSuspended) CyberTeal else SlateTextMuted,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    Icon(
+                        imageVector = Icons.Rounded.Language,
+                        contentDescription = null,
+                        tint = SlateTextMuted,
+                        modifier = Modifier.size(24.dp)
                     )
                 }
             }
+            Spacer(modifier = Modifier.width(12.dp))
 
-            // Card Footer: Page Title + Proxy Status
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
-            ) {
-                Text(
-                    text = pageTitle,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                    color = SlateTextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(3.dp))
-                val footerMeta = buildString {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (tab.isPinned) {
+                        Icon(
+                            imageVector = Icons.Rounded.PushPin,
+                            contentDescription = "Fijado",
+                            tint = CyberTeal,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = SlateTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (tab.statusLabel.isNotBlank()) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        SmallChip(tab.statusLabel, TealContainer, CyberTeal)
+                    }
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+                val meta = buildString {
+                    if (countryLabel.isNotBlank()) append("$countryLabel · ")
                     if (tab.isIncognito) append("Incógnito · ")
                     if (devicePreset != com.example.data.DevicePreset.NATIVE) {
                         append(devicePreset.shortBadge)
                         append(" · ")
                     }
                     append(proxyConfig.summaryLabel())
+                    append(
+                        when {
+                            isArchived -> " · En disco"
+                            isSuspended -> " · Dormida"
+                            running -> " · Activa"
+                            else -> ""
+                        }
+                    )
                 }
                 Text(
-                    text = footerMeta,
+                    text = meta,
                     style = MaterialTheme.typography.labelSmall,
                     color = if (hasProxy) AmberProxy else CyberTeal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                Text(
+                    text = "$pageTitle · " +
+                        pageUrl.removePrefix("https://").removePrefix("http://"),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SlateTextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (tags.isNotEmpty() || tab.folderName.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (tab.folderName.isNotBlank()) {
+                            SmallChip(
+                                tab.folderName,
+                                ElevatedContainer,
+                                SlateTextSecondary
+                            )
+                        }
+                        tags.forEach { tag ->
+                            SmallChip(tag, ElevatedContainer, SlateTextSecondary)
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+
+            // Play abre el perfil; stop cierra el que está corriendo
+            // (con la confirmación de archivar/borrar de siempre).
+            FilledIconButton(
+                onClick = if (running) onStop else onPlay,
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = if (running) CoralAlert else CyberTeal,
+                    contentColor = OnCyberTeal
+                ),
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("profile_play_${tab.id}")
+            ) {
+                Icon(
+                    imageVector = if (running) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                    contentDescription = if (running) {
+                        stringResource(R.string.cd_close_tab)
+                    } else {
+                        "Abrir perfil"
+                    }
+                )
+            }
+
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("profile_menu_${tab.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "Más acciones",
+                        tint = SlateTextSecondary
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Organizar (carpeta, etiquetas…)") },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null)
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onOrganize()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Clonar perfil") },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null)
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onClone()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Editar configuración") },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Tune, contentDescription = null)
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onEditConfig()
+                        }
+                    )
+                    if (onDelete != null) {
+                        DropdownMenuItem(
+                            text = { Text("Eliminar perfil") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = CoralAlert
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onDelete()
+                            }
+                        )
+                    } else {
+                        DropdownMenuItem(
+                            text = { Text("Cerrar pestaña…") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.Stop,
+                                    contentDescription = null,
+                                    tint = CoralAlert
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onStop()
+                            }
+                        )
+                    }
+                }
             }
         }
     }
 }
 
+/** Diálogo corto de organización; el editor por secciones llega en el PR 2. */
 @Composable
-private fun ArchivedProfileCard(
-    profile: TabProfileEntity,
-    canRestore: Boolean,
-    onRestore: () -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit
+private fun OrganizeProfileDialog(
+    tab: TabProfileEntity,
+    existingFolders: List<String>,
+    onDismiss: () -> Unit,
+    onSave: (folder: String, tags: String, status: String, pinned: Boolean) -> Unit
 ) {
-    val proxyConfig = profile.toProxyConfig()
-    val hasProxy = proxyConfig.isConfigured
-    val devicePreset = profile.toDevicePreset()
+    var folder by remember(tab.id) { mutableStateOf(tab.folderName) }
+    var tags by remember(tab.id) { mutableStateOf(tab.tagsCsv) }
+    var status by remember(tab.id) { mutableStateOf(tab.statusLabel) }
+    var pinned by remember(tab.id) { mutableStateOf(tab.isPinned) }
 
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MidnightSurface,
-        border = BorderStroke(1.dp, HairlineBorder.copy(alpha = 0.7f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(enabled = canRestore, onClick = onRestore)
-            .testTag("archived_card_${profile.id}")
-    ) {
-        Column(modifier = Modifier.padding(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Rounded.FolderOpen,
-                    contentDescription = null,
-                    tint = if (hasProxy) AmberProxy else SlateTextSecondary,
-                    modifier = Modifier.size(16.dp)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Organizar «${tab.label}»") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = folder,
+                    onValueChange = { folder = it },
+                    label = { Text("Carpeta (opcional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(modifier = Modifier.width(6.dp))
+                if (existingFolders.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(existingFolders, key = { it }) { existing ->
+                            FolderChip(
+                                label = existing,
+                                selected = folder.equals(existing, ignoreCase = true),
+                                onClick = { folder = existing }
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = tags,
+                    onValueChange = { tags = it },
+                    label = { Text("Etiquetas, separadas por comas") },
+                    supportingText = {
+                        Text("Máximo ${ProfileOrganization.MAX_TAGS} etiquetas")
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Text(
-                    text = profile.label,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = SlateTextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    text = "Estado",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SlateTextSecondary
                 )
-                IconButton(
-                    onClick = onEdit,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .testTag("archived_edit_${profile.id}")
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(ProfileOrganization.STATUS_OPTIONS, key = { it }) { option ->
+                        FilterChip(
+                            selected = status == option,
+                            onClick = { status = option },
+                            label = { Text(option.ifEmpty { "Sin estado" }) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = TealContainer,
+                                selectedLabelColor = CyberTeal
+                            )
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Tune,
-                        contentDescription = stringResource(R.string.cd_tab_settings),
-                        tint = SlateTextSecondary,
-                        modifier = Modifier.size(16.dp)
+                    Text(
+                        text = "Fijar arriba en la lista",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SlateTextPrimary
                     )
+                    Switch(checked = pinned, onCheckedChange = { pinned = it })
                 }
             }
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "profiles/${profile.profileDirName}" +
-                    if (devicePreset != com.example.data.DevicePreset.NATIVE) " · ${devicePreset.shortBadge}" else "",
-                style = MaterialTheme.typography.labelSmall,
-                color = SlateTextMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = proxyConfig.summaryLabel(),
-                style = MaterialTheme.typography.labelSmall,
-                color = if (hasProxy) AmberProxy else CyberTeal,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(folder, tags, status, pinned) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = CyberTeal,
+                    contentColor = OnCyberTeal
+                )
             ) {
-                TextButton(
-                    onClick = onRestore,
-                    enabled = canRestore,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Restore,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(stringResource(R.string.restore_profile), style = MaterialTheme.typography.labelMedium)
-                }
-
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .testTag("archived_delete_${profile.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = stringResource(R.string.wipe_profile),
-                        tint = CoralAlert,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+                Text("Guardar")
             }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
         }
-    }
+    )
 }

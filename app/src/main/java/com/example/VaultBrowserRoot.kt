@@ -407,7 +407,19 @@ internal fun VaultBrowserRoot(
                     onOpenProxyBank = {
                         viewModel.openProxyBank()
                     },
-                    savedProxyCount = savedProxies.size
+                    savedProxyCount = savedProxies.size,
+                    onCloneProfile = { tab ->
+                        viewModel.cloneProfile(tab)
+                    },
+                    onSaveOrganization = { tab, folder, tags, status, pinned ->
+                        viewModel.saveOrganization(
+                            tabId = tab.id,
+                            folderName = folder,
+                            tagsInput = tags,
+                            statusLabel = status,
+                            isPinned = pinned
+                        )
+                    }
                 )
             }
         }

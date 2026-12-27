@@ -19,10 +19,11 @@ import java.io.File
 
 /**
  * Migraciones seguras: sin fallback destructivo, los saltos conocidos
- * (2 -> 3 -> 4 -> 5 -> 6 -> 7) conservan los perfiles y un salto sin migración
- * falla sin borrar datos. La versión 2 fue la primera en el repo; la 3
- * agregó timezoneOverride, la 4 el health cacheado, la 5 history_entries
- * y la 6 site_permissions.
+ * (2 -> 3 -> 4 -> 5 -> 6 -> 7 -> 8) conservan los perfiles y un salto sin
+ * migración falla sin borrar datos. La versión 2 fue la primera en el
+ * repo; la 3 agregó timezoneOverride, la 4 el health cacheado, la 5
+ * history_entries, la 6 site_permissions, la 7 el banco de proxies y la
+ * 8 la organización de la lista (carpeta/etiquetas/estado/fijado).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -69,7 +70,7 @@ class BrowserDatabaseMigrationTest {
     @Test
     fun migrationsCoverKnownVersionsContiguously() {
         val jumps = BrowserDatabase.ALL_MIGRATIONS.map { it.startVersion to it.endVersion }
-        assertEquals(listOf(2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7), jumps)
+        assertEquals(listOf(2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8), jumps)
     }
 
     @Test
@@ -91,6 +92,11 @@ class BrowserDatabaseMigrationTest {
             assertEquals("", profile.timezoneOverride)
             assertEquals("", profile.cachedHealthJson)
             assertEquals(0L, profile.cachedHealthAt)
+            // Organización (7 -> 8): llega vacía y sin fijar.
+            assertEquals("", profile.folderName)
+            assertEquals("", profile.tagsCsv)
+            assertEquals("", profile.statusLabel)
+            assertEquals(false, profile.isPinned)
         } finally {
             db.close()
         }

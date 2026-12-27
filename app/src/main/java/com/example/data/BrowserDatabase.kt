@@ -23,26 +23,27 @@ object DatabaseErrorRules {
 }
 
 /**
- * Base de datos de perfiles. La versión actual es la 8 y las migraciones
- * conocidas cubren 2 -> 3 -> 4 -> 5 -> 6 -> 7 -> 8 (la 2 fue la primera
+ * Base de datos de perfiles. La versión actual es la 9 y las migraciones
+ * conocidas cubren 2 -> 3 -> 4 -> 5 -> 6 -> 7 -> 8 -> 9 (la 2 fue la primera
  * versión en el repo; la 5 agregó history_entries, historial por
  * contenedor, la 6 site_permissions, decisiones de permisos por
  * contenedor+origen, la 7 saved_proxies, el banco de proxies
  * reutilizables, y la 8 la organización de la lista: carpeta, etiquetas,
- * estado y fijado por perfil).
+ * estado y fijado por perfil, y la 9 el editor por secciones: nota,
+ * URL de inicio, buscador y guardar historial por perfil).
  *
  * NO se usa fallback destructivo: si un salto de esquema no tiene migración,
  * Room lanza IllegalStateException al abrir y los datos quedan intactos en
  * disco. La UI muestra ese error en vez de borrar perfiles y proxies.
  *
- * Cómo agregar la próxima migración (p. ej. 8 -> 9):
- * 1. Cambia la entidad y sube `version` a 9.
- * 2. Escribe MIGRATION_8_9 con el SQL que transforma el esquema 8 en el 9
+ * Cómo agregar la próxima migración (p. ej. 9 -> 10):
+ * 1. Cambia la entidad y sube `version` a 10.
+ * 2. Escribe MIGRATION_9_10 con el SQL que transforma el esquema 9 en el 10
  *    sin perder filas (ALTER TABLE ... ADD COLUMN ... DEFAULT ..., o
  *    recrear la tabla copiando datos si el cambio es mayor).
- * 3. Agrega MIGRATION_7_8 a [ALL_MIGRATIONS].
+ * 3. Agrega MIGRATION_9_10 a [ALL_MIGRATIONS].
  * 4. Compila: Room exporta el esquema nuevo a
- *    app/schemas/com.example.data.BrowserDatabase/9.json. El CI lo commitea
+ *    app/schemas/com.example.data.BrowserDatabase/10.json. El CI lo commitea
  *    automáticamente tras mergear a main (PR #14); no hay que compilar
  *    localmente.
  * 5. Agrega un caso en BrowserDatabaseMigrationTest que abra una base de la
@@ -55,7 +56,7 @@ object DatabaseErrorRules {
         SitePermissionEntity::class,
         SavedProxyEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = true
 )
 abstract class BrowserDatabase : RoomDatabase() {
@@ -161,10 +162,30 @@ abstract class BrowserDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Editor por secciones: nota, URL de inicio, buscador y
+                // guardar historial. Defaults = comportamiento anterior
+                // (sin nota, inicio en DuckDuckGo, historial guardado).
+                db.execSQL(
+                    "ALTER TABLE tab_profiles ADD COLUMN note TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE tab_profiles ADD COLUMN startUrl TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "ALTER TABLE tab_profiles ADD COLUMN searchEngine TEXT NOT NULL DEFAULT 'DUCKDUCKGO'"
+                )
+                db.execSQL(
+                    "ALTER TABLE tab_profiles ADD COLUMN saveHistory INTEGER NOT NULL DEFAULT 1"
+                )
+            }
+        }
+
         /** Todas las migraciones conocidas, en orden. Sin fallback destructivo. */
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
-            MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8
+            MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9
         )
 
         @Volatile

@@ -293,6 +293,9 @@ class GeckoEngineManager(
         val session: GeckoSession,
         val geckoView: GeckoView,
         var lastUsedAtMs: Long = System.currentTimeMillis(),
+        // Buscador del perfil para el omnibox; se actualiza al editar.
+        var searchEngine: com.example.data.SearchEngine =
+            com.example.data.SearchEngine.DUCKDUCKGO,
         var isLoading: Boolean = false,
         var downloadsInFlight: Int = 0,
         var latestSessionState: GeckoSession.SessionState? = null
@@ -443,6 +446,7 @@ class GeckoEngineManager(
         makeActive: Boolean = false
     ) {
         liveTabs[profile.id]?.let { holder ->
+            holder.searchEngine = profile.toSearchEngine()
             proxyBridge.updateProfileSpec(profile)
             holder.lastUsedAtMs = System.currentTimeMillis()
             if (makeActive) {
@@ -520,14 +524,6 @@ class GeckoEngineManager(
         activityContext: Context,
         session: GeckoSession
     ): LiveTabHolder {
-        // Duplicate guard: never open a second session/GeckoView for a
-        // tab that already has one. The orphaned first session kept
-        // loading the same page with nobody able to close it, which is
-        // what crashed the automatic child-tab path (2026-12-24).
-        liveTabs[profile.id]?.let { existing ->
-            Log.w(TAG, "addLiveTab: ${profile.id} ya tiene sesión viva; se reutiliza")
-            return existing
-        }
         // Ensure runtime is initialized and WebExtension installed before opening session
         val rt = runtime
         proxyBridge.registerSession(session, profile)
@@ -545,7 +541,8 @@ class GeckoEngineManager(
             tabId = profile.id,
             contextId = profile.contextId,
             session = session,
-            geckoView = geckoView
+            geckoView = geckoView,
+            searchEngine = profile.toSearchEngine()
         )
         liveTabs[profile.id] = holder
 
@@ -559,6 +556,55 @@ class GeckoEngineManager(
             )
         }
         return holder
+    }
+
+    /**
+     * Creates the session Gecko asked for via onNewSession
+     * (target="_blank" / window.open()) for an already-created child tab
+     * that shares the source profile's contextId and proxy. Gecko loads
+     * [uri] into the returned session itself, so this must NOT loadUri;
+     * it only registers the session (proxy rules + pending-load
+     * attribution) and completes [result]. Fail-closed: a proxy profile
+     * whose extension failed completes with null and nothing loads.
+     */
+    fun createWindowSession(
+        profile: TabProfileEntity,
+        sourceTabId: String,
+        activityContext: Context,
+        uri: String,
+        result: GeckoResult<GeckoSession>
+    ) {
+        val desktopMode = liveTabs[sourceTabId]?.session?.settings?.userAgentMode ==
+            GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+        val proceed = {
+            currentVisibleTabId = profile.id
+            isGridVisible = false
+            proxyBridge.setActiveContextId(profile.contextId)
+            val session = buildSession(profile, desktopMode)
+            addLiveTab(profile, activityContext, session)
+            listener.onTabLive(profile.id)
+            applyVisibility()
+            result.complete(session)
+            // La origen queda protegida en esta pasada: dormirla justo
+            // al abrir la hija rompería la relación opener.
+            enforceLiveSessionLimit(extraProtectedTabId = sourceTabId)
+        }
+        // Attribute Gecko's upcoming load to this context before it
+        // starts, so the proxy router never has to guess the tab. For a
+        // proxy profile this also pushes the rules sync whose ack the
+        // gate below waits for.
+        proxyBridge.expectLoad(profile.contextId, uri)
+        if (!profile.toProxyConfig().requiresProxy) {
+            proceed()
+            return
+        }
+        whenProxyRoutingReady(
+            onReady = { proceed() },
+            onBlocked = { message ->
+                listener.onProxyError(message)
+                result.complete(null)
+            }
+        )
     }
 
     /** Sale del fullscreen DOM de la pestaña (botón atrás en inmersivo). */
@@ -595,7 +641,7 @@ class GeckoEngineManager(
 
     fun loadUrl(tabId: String, rawInput: String) {
         val holder = liveTabs[tabId] ?: return
-        val formatted = normalizeInputToUrl(rawInput)
+        val formatted = normalizeInputToUrl(rawInput, holder.searchEngine)
         val config = proxyBridge.getProxyConfig(holder.contextId)
         loadUriFailClosed(
             session = holder.session,
@@ -653,6 +699,7 @@ class GeckoEngineManager(
 
     fun applyUpdatedProfile(updated: TabProfileEntity, reloadPage: Boolean = true) {
         val holder = liveTabs[updated.id]
+        holder?.searchEngine = updated.toSearchEngine()
         if (holder == null) {
             // Dormida o nunca lanzada: actualizar reglas y olvidar el
             // estado guardado, que ya no corresponde a la nueva
@@ -667,7 +714,7 @@ class GeckoEngineManager(
 
         val incognitoChanged = holder.session.settings.usePrivateMode != updated.isIncognito
         if (incognitoChanged) {
-            val targetUrl = updated.currentUrl.ifBlank { "https://duckduckgo.com" }
+            val targetUrl = updated.currentUrl.ifBlank { updated.toSearchEngine().homeUrl }
             val wasDesktop = holder.session.settings.userAgentMode ==
                 GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
 
@@ -1155,73 +1202,34 @@ class GeckoEngineManager(
                 session: GeckoSession,
                 uri: String
             ): GeckoResult<GeckoSession>? {
-                // Option B (Alberto, 2026-12-24): pages no longer open
-                // automatic child tabs. The automatic path raced two
-                // session creations for the same child in proxy
-                // profiles and crashed the app, so for now a new-window
-                // request loads in THIS tab instead, and child tabs
-                // only open when the user picks one from the long-press
-                // menu. Returning null tells Gecko the window request
-                // failed (window.open() returns null to the page); the
-                // navigation below is ours, through the same fail-closed
-                // gate as any typed URL, never direct.
-                when (newWindowAction(uri)) {
-                    NewWindowAction.REFUSE_EXTERNAL -> {
-                        // tel:, intent:, market:... refused instead of
-                        // leaking the URL to another app that would
-                        // connect direct.
-                        listener.onStatusMessage(
-                            "Enlace externo no abierto para no salir del contenedor."
-                        )
-                    }
-                    NewWindowAction.REFUSE_UNSUPPORTED -> {
-                        // about:blank (window.open('') + document.write),
-                        // data:, blob: - not a web navigation; do not
-                        // replace the current page with it.
-                        listener.onStatusMessage(
-                            "Ventana nueva no abierta: solo se cargan enlaces web " +
-                                "en esta pestaña. Mantén presionado un enlace para " +
-                                "abrirlo en una pestaña hija."
-                        )
-                    }
-                    NewWindowAction.LOAD_IN_CURRENT_TAB -> {
-                        // Fail closed: a proxy tab whose extension failed
-                        // must not load direct. Still installing is fine:
-                        // loadUriFailClosed waits for the ack.
-                        val cfg = proxyBridge.getProxyConfigForSession(session)
-                        if (cfg?.requiresProxy == true &&
-                            proxyBridge.isExtensionFailed()
-                        ) {
-                            listener.onProxyError(
-                                proxyBridge.extensionFailureMessage().ifBlank {
-                                    "La extensión de proxy no está disponible. " +
-                                        "El enlace no se cargó para no exponer tu IP real."
-                                }
-                            )
-                            return null
-                        }
-                        // GeckoView asks not to call loadUri inside this
-                        // callback, so defer to the next main-loop turn.
-                        Handler(Looper.getMainLooper()).post {
-                            if (liveTabs[tabId]?.session === session) {
-                                lastKnownUrlByTab[tabId] = uri
-                                loadUriFailClosed(
-                                    session = session,
-                                    contextId = contextId,
-                                    url = uri,
-                                    // Unknown config = assume proxy, like
-                                    // loadUrl: waiting on the gate can only
-                                    // block, never leak.
-                                    requiresProxy = cfg?.requiresProxy ?: true,
-                                    stillValid = {
-                                        liveTabs[tabId]?.session === session
-                                    }
-                                )
-                            }
-                        }
-                    }
+                // target="_blank" / window.open(). Only web schemes get a
+                // child tab; external schemes (tel:, intent:, market:...)
+                // are refused here instead of leaking the URL to another
+                // app that would connect direct.
+                val scheme = uri.substringBefore(':', "").lowercase()
+                if (scheme !in setOf("http", "https", "about", "data", "blob")) {
+                    listener.onStatusMessage(
+                        "Enlace externo no abierto para no salir del contenedor."
+                    )
+                    return null
                 }
-                return null
+                // Fail closed before creating anything: a proxy tab whose
+                // extension failed must not spawn a window that loads
+                // direct. (Still installing is fine: createWindowSession
+                // waits for readiness before completing the result.)
+                val cfg = proxyBridge.getProxyConfigForSession(session)
+                if (cfg?.requiresProxy == true && proxyBridge.isExtensionFailed()) {
+                    listener.onProxyError(
+                        proxyBridge.extensionFailureMessage().ifBlank {
+                            "La extensión de proxy no está disponible. " +
+                                "La ventana nueva no se abrió para no exponer tu IP real."
+                        }
+                    )
+                    return null
+                }
+                val result = GeckoResult<GeckoSession>()
+                listener.onNewSessionRequested(tabId, uri, result)
+                return result
             }
 
             override fun onLoadError(
@@ -1771,7 +1779,6 @@ class GeckoEngineManager(
     /** Última URL conocida por pestaña, para atribuir recargas e historial. */
     private val lastKnownUrlByTab = HashMap<String, String>()
 }
-
 
 
 

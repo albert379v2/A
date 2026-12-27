@@ -171,5 +171,15 @@ data class NewTabProfileConfig(
     val antiFingerprint: Boolean = true,
     val blockWebRtc: Boolean = true,
     val proxyConfig: ProxyConfig = ProxyConfig(),
-    val fingerprintSeed: Int = Random.nextInt(10000, 999999)
+    val fingerprintSeed: Int = Random.nextInt(10000, 999999),
+    // Editor por secciones: organización + ajustes nuevos. Defaults =
+    // perfil sin organizar, DuckDuckGo y guardar historial, como antes.
+    val note: String = "",
+    val folderName: String = "",
+    val tagsInput: String = "",
+    val statusLabel: String = "",
+    val isPinned: Boolean = false,
+    val startUrl: String = "",
+    val searchEngine: SearchEngine = SearchEngine.DUCKDUCKGO,
+    val saveHistory: Boolean = true
 )

@@ -19,11 +19,12 @@ import java.io.File
 
 /**
  * Migraciones seguras: sin fallback destructivo, los saltos conocidos
- * (2 -> 3 -> 4 -> 5 -> 6 -> 7 -> 8) conservan los perfiles y un salto sin
+ * (2 -> 3 -> 4 -> 5 -> 6 -> 7 -> 8 -> 9) conservan los perfiles y un salto sin
  * migración falla sin borrar datos. La versión 2 fue la primera en el
  * repo; la 3 agregó timezoneOverride, la 4 el health cacheado, la 5
  * history_entries, la 6 site_permissions, la 7 el banco de proxies y la
- * 8 la organización de la lista (carpeta/etiquetas/estado/fijado).
+ * 8 la organización de la lista (carpeta/etiquetas/estado/fijado) y la
+ * 9 el editor por secciones (nota/URL de inicio/buscador/historial).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -70,7 +71,7 @@ class BrowserDatabaseMigrationTest {
     @Test
     fun migrationsCoverKnownVersionsContiguously() {
         val jumps = BrowserDatabase.ALL_MIGRATIONS.map { it.startVersion to it.endVersion }
-        assertEquals(listOf(2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8), jumps)
+        assertEquals(listOf(2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8, 8 to 9), jumps)
     }
 
     @Test
@@ -97,6 +98,11 @@ class BrowserDatabaseMigrationTest {
             assertEquals("", profile.tagsCsv)
             assertEquals("", profile.statusLabel)
             assertEquals(false, profile.isPinned)
+            // Editor por secciones (8 -> 9): defaults de antes.
+            assertEquals("", profile.note)
+            assertEquals("", profile.startUrl)
+            assertEquals("DUCKDUCKGO", profile.searchEngine)
+            assertEquals(true, profile.saveHistory)
         } finally {
             db.close()
         }

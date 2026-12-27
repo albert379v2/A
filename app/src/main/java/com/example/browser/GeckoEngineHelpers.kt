@@ -2,9 +2,13 @@ package com.example.browser
 
 import org.mozilla.geckoview.WebRequestError
 
-internal fun normalizeInputToUrl(input: String): String {
+internal fun normalizeInputToUrl(
+    input: String,
+    searchEngine: com.example.data.SearchEngine =
+        com.example.data.SearchEngine.DUCKDUCKGO
+): String {
     val trimmed = input.trim()
-    if (trimmed.isEmpty()) return "https://duckduckgo.com"
+    if (trimmed.isEmpty()) return searchEngine.homeUrl
     if (trimmed.startsWith("http://", ignoreCase = true) ||
         trimmed.startsWith("https://", ignoreCase = true) ||
         trimmed.startsWith("about:", ignoreCase = true)
@@ -16,8 +20,7 @@ internal fun normalizeInputToUrl(input: String): String {
     return if (looksLikeDomain) {
         "https://$trimmed"
     } else {
-        val encoded = java.net.URLEncoder.encode(trimmed, "UTF-8")
-        "https://duckduckgo.com/?q=$encoded"
+        searchEngine.searchUrl(trimmed)
     }
 }
 

@@ -19,6 +19,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,15 +56,17 @@ fun AutodetectProxySection(
     password: String,
     testTag: String,
     onParsedProxy: (ProxyConfig) -> Unit,
-    onDetected: (DetectedProxyExit) -> String
+    onDetected: (DetectedProxyExit) -> String,
+    // Al cambiar a un valor > 0 se autodetecta solo (p. ej. al elegir el
+    // proxy del banco): rellena zona/idioma para revisar, sin guardar.
+    autoTriggerKey: Int = 0
 ) {
     val scope = rememberCoroutineScope()
     var detecting by remember { mutableStateOf(false) }
     var resultMessage by remember { mutableStateOf<String?>(null) }
     var resultOk by remember { mutableStateOf(false) }
 
-    OutlinedButton(
-        onClick = {
+    fun detect() {
             val parsed = ProxyConfig.parseInput(
                 selectedType = proxyType,
                 rawHost = host,
@@ -74,7 +77,7 @@ fun AutodetectProxySection(
                 resultOk = false
                 resultMessage = (err.message ?: "Proxy inválido.") +
                     " No se hizo ninguna conexión."
-                return@OutlinedButton
+                return
             }
             onParsedProxy(parsed)
             detecting = true
@@ -95,7 +98,14 @@ fun AutodetectProxySection(
                     }
                 )
             }
-        },
+    }
+
+    LaunchedEffect(autoTriggerKey) {
+        if (autoTriggerKey > 0) detect()
+    }
+
+    OutlinedButton(
+        onClick = { detect() },
         enabled = !detecting,
         border = BorderStroke(1.dp, CyberTeal.copy(alpha = 0.6f)),
         modifier = Modifier

@@ -42,12 +42,11 @@ import com.example.ui.components.BrowserTopBar
 import com.example.ui.components.ContextMenuDialog
 import com.example.ui.components.HistoryDialog
 import com.example.ui.components.CloseTabConfirmDialog
-import com.example.ui.components.NewTabSetupDialog
+import com.example.ui.components.ProfileEditorDialog
 import com.example.ui.components.ProxyBankDialog
 import com.example.ui.components.RenameTabDialog
 import com.example.ui.components.SessionHealthDialog
 import com.example.ui.components.SitePermissionDialog
-import com.example.ui.components.TabConfigDialog
 import com.example.ui.components.TabManagerGridScreen
 import com.example.ui.components.WebPromptDialogHost
 import com.example.ui.theme.ElevatedContainer
@@ -424,10 +423,12 @@ internal fun VaultBrowserRoot(
             }
         }
 
-        // Per-Tab Full Profile & Proxy Config Dialog (editable even after creation)
+        // Editor de perfil por secciones (editable también tras crear).
         uiState.editingTab?.let { tab ->
-            TabConfigDialog(
+            ProfileEditorDialog(
                 tab = tab,
+                suggestedSlot = tab.slotNumber,
+                allProfiles = uiState.openTabs + uiState.archivedProfiles,
                 onDismiss = { viewModel.dismissTabConfig() },
                 onSave = { updatedConfig ->
                     viewModel.saveFullTabConfiguration(tab.id, updatedConfig) { updated ->
@@ -441,6 +442,30 @@ internal fun VaultBrowserRoot(
                 onAnalyzeSession = { candidate ->
                     viewModel.openSessionHealth(candidate) { target ->
                         engineManager.runBackgroundCheckMyIp(target, activity)
+                    }
+                },
+                onOpenHistory = { candidate ->
+                    viewModel.dismissTabConfig()
+                    viewModel.openHistory(candidate)
+                },
+                onDeleteProfile = { candidate ->
+                    viewModel.dismissTabConfig()
+                    if (candidate.isOpen) {
+                        viewModel.requestCloseTab(candidate)
+                    } else {
+                        viewModel.deleteArchivedProfile(candidate.id) {
+                                deleted, hasRemaining, contextStillUsed ->
+                            if (!contextStillUsed) {
+                                engineManager.clearContextStorageOnly(
+                                    contextId = deleted.contextId,
+                                    hasRemainingProfiles = hasRemaining
+                                ) {
+                                    viewModel.purgeContextAfterGeckoClear(
+                                        deleted.contextId, deleted.label
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             )
@@ -501,16 +526,18 @@ internal fun VaultBrowserRoot(
             )
         }
 
-        // New Isolated Tab Setup Configurator Dialog
+        // Nuevo perfil: mismo editor por secciones, sin perfil previo.
         uiState.newTabSetupSuggestedSlot?.let { slot ->
-            NewTabSetupDialog(
+            ProfileEditorDialog(
+                tab = null,
                 suggestedSlot = slot,
+                allProfiles = uiState.openTabs + uiState.archivedProfiles,
                 onDismiss = { viewModel.dismissNewTabSetup() },
                 savedProxies = savedProxies,
                 onSaveProxyToBank = { entry ->
                     viewModel.saveProxyToBank(entry, isEdit = false)
                 },
-                onCreateTab = { config ->
+                onSave = { config ->
                     viewModel.createNewTabWithConfig(config) { created ->
                         engineManager.ensureTabSession(created, activity, makeActive = true)
                         engineManager.setVisibleTab(created.id, false)

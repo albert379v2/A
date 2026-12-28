@@ -36,7 +36,14 @@ data class TabProfileEntity(
     val folderName: String = "",
     val tagsCsv: String = "",
     val statusLabel: String = "",
-    val isPinned: Boolean = false
+    val isPinned: Boolean = false,
+    // Editor por secciones (rediseño PR 2): nota libre, URL de inicio
+    // (vacía = página del buscador), buscador del omnibox y si se
+    // registra historial nuevo. Defaults = comportamiento anterior.
+    val note: String = "",
+    val startUrl: String = "",
+    val searchEngine: String = SearchEngine.DUCKDUCKGO.name,
+    val saveHistory: Boolean = true
 ) {
     fun toProxyConfig(): ProxyConfig = ProxyConfig(
         type = ProxyType.fromString(proxyType),
@@ -49,6 +56,8 @@ data class TabProfileEntity(
     fun toDevicePreset(): DevicePreset = DevicePreset.fromString(devicePreset)
 
     fun toProfileLocale(): ProfileLocale = ProfileLocale.fromCode(localeCode)
+
+    fun toSearchEngine(): SearchEngine = SearchEngine.fromString(searchEngine)
 
     fun resolvedUserAgent(): String {
         val preset = toDevicePreset()

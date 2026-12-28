@@ -67,13 +67,14 @@ class TabProfileRepository(
         val uniqueSuffix = java.lang.Long.toString(System.currentTimeMillis(), 36) +
             kotlin.random.Random.nextInt(100, 999).toString(36)
         val uniqueContextId = "ctx_${nextSlot}_$uniqueSuffix"
-        val normalizedUrl = config.initialUrl.trim().let { raw ->
-            when {
-                raw.isEmpty() -> DEFAULT_HOME_URL
-                raw.startsWith("http://", ignoreCase = true) ||
-                    raw.startsWith("https://", ignoreCase = true) -> raw
-                else -> "https://$raw"
-            }
+        // URL de inicio del editor; si está vacía se respeta la URL
+        // inicial heredada y, en su defecto, la página del buscador.
+        val normalizedStartUrl = ProfileSettingsRules.normalizeStartUrl(config.startUrl)
+        val normalizedUrl = when {
+            normalizedStartUrl.isNotEmpty() -> normalizedStartUrl
+            config.initialUrl.isNotBlank() ->
+                ProfileSettingsRules.normalizeStartUrl(config.initialUrl)
+            else -> config.searchEngine.homeUrl
         }
 
         val profile = TabProfileEntity(
@@ -97,6 +98,14 @@ class TabProfileRepository(
             antiFingerprint = config.antiFingerprint,
             blockWebRtc = config.blockWebRtc,
             fingerprintSeed = config.fingerprintSeed,
+            folderName = ProfileOrganization.normalizeFolder(config.folderName),
+            tagsCsv = ProfileOrganization.formatTags(config.tagsInput),
+            statusLabel = ProfileOrganization.normalizeStatus(config.statusLabel),
+            isPinned = config.isPinned,
+            note = ProfileSettingsRules.normalizeNote(config.note),
+            startUrl = normalizedStartUrl,
+            searchEngine = config.searchEngine.name,
+            saveHistory = config.saveHistory,
             isOpen = true,
             sortOrder = (openTabs.maxOfOrNull { it.sortOrder } ?: 0) + 1,
             lastAccessedAt = System.currentTimeMillis()
@@ -166,7 +175,12 @@ class TabProfileRepository(
             id = tabId,
             slotNumber = nextSlot,
             label = ProfileOrganization.cloneLabel(freshSource.label),
-            currentUrl = DEFAULT_HOME_URL,
+            // El clon abre en la URL de inicio del origen (o su buscador),
+            // no en la página que el origen tenga abierta.
+            currentUrl = ProfileSettingsRules.resolveStartUrl(
+                freshSource.startUrl,
+                freshSource.toSearchEngine()
+            ),
             pageTitle = if (freshSource.isIncognito) {
                 "Incógnito · Nueva pestaña"
             } else {
@@ -266,6 +280,14 @@ class TabProfileRepository(
             antiFingerprint = config.antiFingerprint,
             blockWebRtc = config.blockWebRtc,
             fingerprintSeed = config.fingerprintSeed,
+            note = ProfileSettingsRules.normalizeNote(config.note),
+            folderName = ProfileOrganization.normalizeFolder(config.folderName),
+            tagsCsv = ProfileOrganization.formatTags(config.tagsInput),
+            statusLabel = ProfileOrganization.normalizeStatus(config.statusLabel),
+            isPinned = config.isPinned,
+            startUrl = ProfileSettingsRules.normalizeStartUrl(config.startUrl),
+            searchEngine = config.searchEngine.name,
+            saveHistory = config.saveHistory,
             lastAccessedAt = System.currentTimeMillis()
         )
         if (rows == 0) return null
@@ -383,6 +405,10 @@ class TabProfileRepository(
     suspend fun recordHistoryVisit(tabId: String, url: String) {
         if (!HistoryRules.isRecordableUrl(url)) return
         val profile = dao.getProfileById(tabId) ?: return
+        // Interruptor del editor: apagado = no se registra nada nuevo.
+        // El historial anterior no se borra; eso sigue siendo la acción
+        // explícita de la pantalla de historial.
+        if (!profile.saveHistory) return
         val now = System.currentTimeMillis()
         val existing = historyDao.getByContextAndUrl(profile.contextId, url)
         if (existing == null) {
@@ -411,6 +437,7 @@ class TabProfileRepository(
     suspend fun updateHistoryTitle(tabId: String, url: String, title: String) {
         if (!HistoryRules.isRecordableUrl(url) || title.isBlank()) return
         val profile = dao.getProfileById(tabId) ?: return
+        if (!profile.saveHistory) return
         historyDao.updateTitle(profile.contextId, url, title.trim())
     }
 

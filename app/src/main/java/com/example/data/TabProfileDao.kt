@@ -82,7 +82,11 @@ interface TabProfileDao {
             "customUserAgent = :customUserAgent, localeCode = :localeCode, " +
             "timezoneOverride = :timezoneOverride, " +
             "antiFingerprint = :antiFingerprint, blockWebRtc = :blockWebRtc, " +
-            "fingerprintSeed = :fingerprintSeed, " +
+            "fingerprintSeed = :fingerprintSeed, note = :note, " +
+            "folderName = :folderName, tagsCsv = :tagsCsv, " +
+            "statusLabel = :statusLabel, isPinned = :isPinned, " +
+            "startUrl = :startUrl, searchEngine = :searchEngine, " +
+            "saveHistory = :saveHistory, " +
             "lastAccessedAt = :lastAccessedAt WHERE id = :id"
     )
     suspend fun updateFullTabConfiguration(
@@ -101,6 +105,14 @@ interface TabProfileDao {
         antiFingerprint: Boolean,
         blockWebRtc: Boolean,
         fingerprintSeed: Int,
+        note: String,
+        folderName: String,
+        tagsCsv: String,
+        statusLabel: String,
+        isPinned: Boolean,
+        startUrl: String,
+        searchEngine: String,
+        saveHistory: Boolean,
         lastAccessedAt: Long
     ): Int
 

@@ -293,6 +293,9 @@ class GeckoEngineManager(
         val session: GeckoSession,
         val geckoView: GeckoView,
         var lastUsedAtMs: Long = System.currentTimeMillis(),
+        // Buscador del perfil para el omnibox; se actualiza al editar.
+        var searchEngine: com.example.data.SearchEngine =
+            com.example.data.SearchEngine.DUCKDUCKGO,
         var isLoading: Boolean = false,
         var downloadsInFlight: Int = 0,
         var latestSessionState: GeckoSession.SessionState? = null
@@ -443,6 +446,7 @@ class GeckoEngineManager(
         makeActive: Boolean = false
     ) {
         liveTabs[profile.id]?.let { holder ->
+            holder.searchEngine = profile.toSearchEngine()
             proxyBridge.updateProfileSpec(profile)
             holder.lastUsedAtMs = System.currentTimeMillis()
             if (makeActive) {
@@ -545,7 +549,8 @@ class GeckoEngineManager(
             tabId = profile.id,
             contextId = profile.contextId,
             session = session,
-            geckoView = geckoView
+            geckoView = geckoView,
+            searchEngine = profile.toSearchEngine()
         )
         liveTabs[profile.id] = holder
 
@@ -595,7 +600,7 @@ class GeckoEngineManager(
 
     fun loadUrl(tabId: String, rawInput: String) {
         val holder = liveTabs[tabId] ?: return
-        val formatted = normalizeInputToUrl(rawInput)
+        val formatted = normalizeInputToUrl(rawInput, holder.searchEngine)
         val config = proxyBridge.getProxyConfig(holder.contextId)
         loadUriFailClosed(
             session = holder.session,
@@ -653,6 +658,7 @@ class GeckoEngineManager(
 
     fun applyUpdatedProfile(updated: TabProfileEntity, reloadPage: Boolean = true) {
         val holder = liveTabs[updated.id]
+        holder?.searchEngine = updated.toSearchEngine()
         if (holder == null) {
             // Dormida o nunca lanzada: actualizar reglas y olvidar el
             // estado guardado, que ya no corresponde a la nueva
@@ -667,7 +673,7 @@ class GeckoEngineManager(
 
         val incognitoChanged = holder.session.settings.usePrivateMode != updated.isIncognito
         if (incognitoChanged) {
-            val targetUrl = updated.currentUrl.ifBlank { "https://duckduckgo.com" }
+            val targetUrl = updated.currentUrl.ifBlank { updated.toSearchEngine().homeUrl }
             val wasDesktop = holder.session.settings.userAgentMode ==
                 GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
 

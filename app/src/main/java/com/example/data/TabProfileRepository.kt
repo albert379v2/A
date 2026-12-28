@@ -14,7 +14,11 @@ class TabProfileRepository(
     // cada vez, deny-by-default).
     private val sitePermissionDao: SitePermissionDao? = null,
     // Opcional como sitePermissionDao: la app siempre lo pasa.
-    private val proxyBankDao: ProxyBankDao? = null
+    private val proxyBankDao: ProxyBankDao? = null,
+    // Opcionales como los anteriores: la app siempre los pasa. Sin ellos
+    // no hay marcadores ni sesiones anteriores (listas vacías).
+    private val bookmarkDao: BookmarkDao? = null,
+    private val profileSessionDao: ProfileSessionDao? = null
 ) {
     companion object {
         const val MAX_OPEN_TABS = 10
@@ -325,14 +329,21 @@ class TabProfileRepository(
         val profile = dao.getProfileById(tabId) ?: return null
         if (wipeData) {
             // El historial es del contenedor: solo se borra si ninguna
-            // pestaña hermana sigue usando ese contextId.
+            // pestaña hermana sigue usando ese contextId. Marcadores y
+            // sesiones anteriores siguen la misma regla.
             if (!hasOtherProfileWithContext(profile.contextId, profile.id)) {
                 historyDao.deleteByContext(profile.contextId)
                 sitePermissionDao?.deleteByContext(profile.contextId)
+                bookmarkDao?.deleteByContext(profile.contextId)
+                profileSessionDao?.deleteByContext(profile.contextId)
             }
             dao.deleteById(tabId)
             storageManager.deleteProfileDirectory(profile.profileDirName)
         } else {
+            // Archivar guarda una instantánea de sesión anterior (página
+            // principal recordada), salvo que guardar historial esté
+            // apagado en el perfil.
+            recordSessionSnapshot(profile)
             dao.updateIsOpen(tabId, isOpen = false, lastAccessedAt = System.currentTimeMillis())
         }
         return profile
@@ -358,6 +369,8 @@ class TabProfileRepository(
         if (!hasOtherProfileWithContext(profile.contextId, profile.id)) {
             historyDao.deleteByContext(profile.contextId)
             sitePermissionDao?.deleteByContext(profile.contextId)
+            bookmarkDao?.deleteByContext(profile.contextId)
+            profileSessionDao?.deleteByContext(profile.contextId)
         }
         dao.deleteById(tabId)
         storageManager.deleteProfileDirectory(profile.profileDirName)
@@ -457,10 +470,91 @@ class TabProfileRepository(
     suspend fun clearHistoryForTab(tab: TabProfileEntity) {
         if (!hasOtherProfileWithContext(tab.contextId, tab.id)) {
             historyDao.deleteByContext(tab.contextId)
+            // Las sesiones anteriores son historial: se van con él. Los
+            // marcadores no: limpiar datos no es borrar el perfil.
+            profileSessionDao?.deleteByContext(tab.contextId)
             // Limpiar datos del contenedor también olvida los permisos
             // recordados: la próxima petición vuelve a preguntar.
             sitePermissionDao?.deleteByContext(tab.contextId)
         }
+    }
+
+
+    // --- Marcadores y sesiones anteriores por contenedor ---------------
+    // Misma clave de aislamiento que el historial: contextId. La hija
+    // comparte con su origen; otro perfil jamás los ve.
+
+    fun observeBookmarks(contextId: String): Flow<List<BookmarkEntity>> =
+        bookmarkDao?.observeBookmarks(contextId) ?: flowOf(emptyList())
+
+    /**
+     * Agrega la página como marcador del contenedor del perfil.
+     * Devuelve false si la URL no es http(s) o ya estaba marcada.
+     */
+    suspend fun addBookmark(tabId: String, url: String, title: String): Boolean {
+        val bookmarks = bookmarkDao ?: return false
+        if (!ProfileLibraryRules.isBookmarkableUrl(url)) return false
+        val profile = dao.getProfileById(tabId) ?: return false
+        return bookmarks.insert(
+            BookmarkEntity(
+                contextId = profile.contextId,
+                url = url.trim(),
+                title = title.trim(),
+                createdAt = System.currentTimeMillis()
+            )
+        ) != -1L
+    }
+
+    suspend fun deleteBookmark(bookmarkId: Long) {
+        bookmarkDao?.deleteById(bookmarkId)
+    }
+
+    fun observeSessions(contextId: String): Flow<List<ProfileSessionEntity>> =
+        profileSessionDao?.observeSessions(
+            contextId,
+            ProfileLibraryRules.MAX_SESSIONS_PER_PROFILE
+        ) ?: flowOf(emptyList())
+
+    /**
+     * Instantánea de sesión anterior al archivar: fecha, título y URL
+     * principal recordados. No serializa SessionState ni cookies;
+     * restaurar abre esa URL en el perfil. Si guardar historial está
+     * apagado no se guarda nada nuevo. Archivar dos veces la misma
+     * página solo actualiza la fecha de la última instantánea.
+     */
+    suspend fun recordSessionSnapshot(profile: TabProfileEntity): Boolean {
+        val sessions = profileSessionDao ?: return false
+        if (!profile.saveHistory) return false
+        val url = profile.currentUrl.trim()
+        if (!ProfileLibraryRules.isBookmarkableUrl(url)) return false
+        val now = System.currentTimeMillis()
+        val latest = sessions.latest(profile.contextId)
+        if (latest != null && latest.url == url) {
+            sessions.touch(latest.id, profile.pageTitle.trim(), now)
+        } else {
+            sessions.insert(
+                ProfileSessionEntity(
+                    contextId = profile.contextId,
+                    url = url,
+                    title = profile.pageTitle.trim(),
+                    closedAt = now
+                )
+            )
+            sessions.prune(
+                profile.contextId,
+                ProfileLibraryRules.MAX_SESSIONS_PER_PROFILE
+            )
+        }
+        return true
+    }
+
+    suspend fun deleteSession(sessionId: Long) {
+        profileSessionDao?.deleteById(sessionId)
+    }
+
+    /** Borrado explícito de todas las sesiones anteriores del contenedor. */
+    suspend fun clearSessions(contextId: String) {
+        profileSessionDao?.deleteByContext(contextId)
     }
 
     /**

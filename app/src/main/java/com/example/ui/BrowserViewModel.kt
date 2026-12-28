@@ -14,7 +14,9 @@ import com.example.browser.SessionHealthReport
 import com.example.browser.TabLiveState
 import com.example.data.BrowserDatabase
 import com.example.data.DatabaseErrorRules
+import com.example.data.BookmarkEntity
 import com.example.data.HistoryEntryEntity
+import com.example.data.ProfileSessionEntity
 import com.example.data.NewTabProfileConfig
 import com.example.data.ProfileLocale
 import com.example.data.ProfileStorageManager
@@ -46,7 +48,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         storageManager,
         database.historyDao(),
         database.sitePermissionDao(),
-        database.proxyBankDao()
+        database.proxyBankDao(),
+        database.bookmarkDao(),
+        database.profileSessionDao()
     )
 
     private val activeTabIdFlow = MutableStateFlow<String?>(null)
@@ -82,6 +86,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val historyProfile: StateFlow<TabProfileEntity?> = historyProfileFlow.asStateFlow()
     private val historyEntriesFlow = MutableStateFlow<List<HistoryEntryEntity>>(emptyList())
     val historyEntries: StateFlow<List<HistoryEntryEntity>> = historyEntriesFlow.asStateFlow()
+    // Marcadores y sesiones anteriores del mismo contenedor, para la
+    // misma pantalla de historial.
+    private val bookmarksFlow = MutableStateFlow<List<BookmarkEntity>>(emptyList())
+    val bookmarks: StateFlow<List<BookmarkEntity>> = bookmarksFlow.asStateFlow()
+    private val sessionsFlow = MutableStateFlow<List<ProfileSessionEntity>>(emptyList())
+    val previousSessions: StateFlow<List<ProfileSessionEntity>> = sessionsFlow.asStateFlow()
     private var historyObserveJob: Job? = null
 
     // Banco de proxies reutilizables (copias independientes de perfiles).
@@ -530,17 +540,27 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         historyProfileFlow.value = tab
         historyObserveJob?.cancel()
         historyObserveJob = viewModelScope.launch {
-            repository.observeHistory(tab.contextId)
-                .catch { e ->
-                    // Cancelar la observación (cerrar el historial) no es
-                    // un error de base de datos.
-                    if (DatabaseErrorRules.isDatabaseError(e)) {
-                        onDatabaseError(e as IllegalStateException)
-                    } else {
-                        throw e
+            launch {
+                repository.observeHistory(tab.contextId)
+                    .catch { e ->
+                        // Cancelar la observación (cerrar el historial) no es
+                        // un error de base de datos.
+                        if (DatabaseErrorRules.isDatabaseError(e)) {
+                            onDatabaseError(e as IllegalStateException)
+                        } else {
+                            throw e
+                        }
                     }
-                }
-                .collect { historyEntriesFlow.value = it }
+                    .collect { historyEntriesFlow.value = it }
+            }
+            launch {
+                repository.observeBookmarks(tab.contextId)
+                    .collect { bookmarksFlow.value = it }
+            }
+            launch {
+                repository.observeSessions(tab.contextId)
+                    .collect { sessionsFlow.value = it }
+            }
         }
     }
 
@@ -548,6 +568,37 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         historyObserveJob?.cancel()
         historyProfileFlow.value = null
         historyEntriesFlow.value = emptyList()
+        bookmarksFlow.value = emptyList()
+        sessionsFlow.value = emptyList()
+    }
+
+    /** Marca la página actual en el contenedor de la pestaña. */
+    fun addBookmark(tab: TabProfileEntity, url: String, title: String) {
+        viewModelScope.launch {
+            val added = repository.addBookmark(tab.id, url, title)
+            statusMessageFlow.value = if (added) {
+                "Marcador guardado en \"${tab.label}\""
+            } else {
+                "Esa página ya está en los marcadores de \"${tab.label}\""
+            }
+        }
+    }
+
+    fun deleteBookmark(bookmarkId: Long) {
+        viewModelScope.launch { repository.deleteBookmark(bookmarkId) }
+    }
+
+    fun deletePreviousSession(sessionId: Long) {
+        viewModelScope.launch { repository.deleteSession(sessionId) }
+    }
+
+    fun clearPreviousSessionsForCurrentProfile() {
+        val profile = historyProfileFlow.value ?: return
+        viewModelScope.launch {
+            repository.clearSessions(profile.contextId)
+            statusMessageFlow.value =
+                "Sesiones anteriores de \"${profile.label}\" eliminadas"
+        }
     }
 
     fun deleteHistoryEntry(entryId: Long) {

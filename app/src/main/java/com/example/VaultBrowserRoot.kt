@@ -74,6 +74,8 @@ internal fun VaultBrowserRoot(
     val sessionHealthReport by viewModel.sessionHealthReport.collectAsStateWithLifecycle()
     val historyProfile by viewModel.historyProfile.collectAsStateWithLifecycle()
     val historyEntries by viewModel.historyEntries.collectAsStateWithLifecycle()
+    val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
+    val previousSessions by viewModel.previousSessions.collectAsStateWithLifecycle()
     val savedProxies by viewModel.savedProxies.collectAsStateWithLifecycle()
     val showProxyBank by viewModel.showProxyBank.collectAsStateWithLifecycle()
     val activeTab = uiState.activeTab
@@ -257,6 +259,13 @@ internal fun VaultBrowserRoot(
                 },
                 onOpenHistory = {
                     activeTab?.let { viewModel.openHistory(it) }
+                },
+                onAddBookmark = {
+                    activeTab?.let { tab ->
+                        val url = activeLiveState.url.ifBlank { tab.currentUrl }
+                        val title = activeLiveState.title.ifBlank { tab.pageTitle }
+                        viewModel.addBookmark(tab, url, title)
+                    }
                 },
                 onOpenProxyBank = {
                     viewModel.openProxyBank()
@@ -603,19 +612,38 @@ internal fun VaultBrowserRoot(
             )
         }
 
-        // Historial del contenedor actual: abrir carga en la pestaña
-        // activa por el flujo fail-closed existente (loadUrl).
+        // Historial/marcadores/sesiones del contenedor: abrir carga en
+        // ESE perfil (restaurándolo si está en disco) por el flujo
+        // fail-closed existente (loadUrl), nunca en otro perfil.
         historyProfile?.let { profile ->
             HistoryDialog(
                 profile = profile,
                 entries = historyEntries,
+                bookmarks = bookmarks,
+                previousSessions = previousSessions,
                 onDismiss = { viewModel.dismissHistory() },
                 onOpenEntry = { url ->
                     viewModel.dismissHistory()
-                    activeTab?.let { engineManager.loadUrl(it.id, url) }
+                    if (profile.isOpen) {
+                        viewModel.selectTab(profile.id)
+                        engineManager.ensureTabSession(profile, activity, makeActive = true)
+                        engineManager.setVisibleTab(profile.id, false)
+                        engineManager.loadUrl(profile.id, url)
+                    } else {
+                        viewModel.restoreArchivedProfile(profile.id) { restored ->
+                            engineManager.ensureTabSession(
+                                restored, activity, makeActive = true
+                            )
+                            engineManager.setVisibleTab(restored.id, false)
+                            engineManager.loadUrl(restored.id, url)
+                        }
+                    }
                 },
                 onDeleteEntry = { entryId -> viewModel.deleteHistoryEntry(entryId) },
-                onClearHistory = { viewModel.clearHistoryForCurrentProfile() }
+                onClearHistory = { viewModel.clearHistoryForCurrentProfile() },
+                onDeleteBookmark = { id -> viewModel.deleteBookmark(id) },
+                onDeleteSession = { id -> viewModel.deletePreviousSession(id) },
+                onClearSessions = { viewModel.clearPreviousSessionsForCurrentProfile() }
             )
         }
 

@@ -19,12 +19,13 @@ import java.io.File
 
 /**
  * Migraciones seguras: sin fallback destructivo, los saltos conocidos
- * (2 -> 3 -> 4 -> 5 -> 6 -> 7 -> 8 -> 9) conservan los perfiles y un salto sin
+ * (2 -> 3 -> 4 -> 5 -> 6 -> 7 -> 8 -> 9 -> 10) conservan los perfiles y un salto sin
  * migración falla sin borrar datos. La versión 2 fue la primera en el
  * repo; la 3 agregó timezoneOverride, la 4 el health cacheado, la 5
  * history_entries, la 6 site_permissions, la 7 el banco de proxies y la
- * 8 la organización de la lista (carpeta/etiquetas/estado/fijado) y la
- * 9 el editor por secciones (nota/URL de inicio/buscador/historial).
+ * 8 la organización de la lista (carpeta/etiquetas/estado/fijado), la
+ * 9 el editor por secciones (nota/URL de inicio/buscador/historial) y la
+ * 10 los marcadores y sesiones anteriores por contenedor.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -71,7 +72,7 @@ class BrowserDatabaseMigrationTest {
     @Test
     fun migrationsCoverKnownVersionsContiguously() {
         val jumps = BrowserDatabase.ALL_MIGRATIONS.map { it.startVersion to it.endVersion }
-        assertEquals(listOf(2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8, 8 to 9), jumps)
+        assertEquals(listOf(2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8, 8 to 9, 9 to 10), jumps)
     }
 
     @Test
@@ -103,6 +104,21 @@ class BrowserDatabaseMigrationTest {
             assertEquals("", profile.startUrl)
             assertEquals("DUCKDUCKGO", profile.searchEngine)
             assertEquals(true, profile.saveHistory)
+            // Marcadores/sesiones (9 -> 10): tablas nuevas, vacías y
+            // utilizables tras actualizar conservando el perfil.
+            assertTrue(db.bookmarkDao().observeBookmarks("ctx-1").first().isEmpty())
+            assertTrue(
+                db.profileSessionDao().observeSessions("ctx-1", 5).first().isEmpty()
+            )
+            db.bookmarkDao().insert(
+                com.example.data.BookmarkEntity(
+                    contextId = "ctx-1",
+                    url = "https://example.com",
+                    title = "Example",
+                    createdAt = 1L
+                )
+            )
+            assertEquals(1, db.bookmarkDao().observeBookmarks("ctx-1").first().size)
         } finally {
             db.close()
         }

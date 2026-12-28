@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Solo build debug: nombre distinto para distinguir la app de prueba
-     (applicationId con sufijo .test) de la instalada en el launcher. -->
+<!-- Solo build debug: nombre distinto para distinguir la segunda app de
+     prueba (applicationId con sufijo .test2) en el launcher. -->
 <resources>
-    <string name="app_name">VaultTab Prueba</string>
+    <string name="app_name">VaultTab Prueba 2</string>
 </resources>

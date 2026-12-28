@@ -9,6 +9,7 @@ import com.example.browser.CachedHealthBundle
 import com.example.browser.CheckMyIpSnapshot
 import com.example.browser.FastIpSnapshot
 import com.example.browser.IpQualityClient
+import com.example.browser.ProxyAutodetectRules
 import com.example.browser.SessionHealthEvaluator
 import com.example.browser.SessionHealthReport
 import com.example.browser.TabLiveState
@@ -17,7 +18,12 @@ import com.example.data.DatabaseErrorRules
 import com.example.data.BookmarkEntity
 import com.example.data.HistoryEntryEntity
 import com.example.data.ProfileSessionEntity
+import com.example.data.BatchAutodetectOutcome
+import com.example.data.BatchProxyPlan
 import com.example.data.NewTabProfileConfig
+import com.example.data.ProfileTemplateEntity
+import com.example.data.ProfileTemplateRules
+import com.example.data.ProxyAssignmentMode
 import com.example.data.ProfileLocale
 import com.example.data.ProfileStorageManager
 import com.example.data.ProxyConfig
@@ -39,6 +45,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+/** Progreso/resumen de una creación en lote desde plantilla. */
+data class BatchProgressState(
+    val templateName: String,
+    val done: Int = 0,
+    val total: Int = 0,
+    val lastLabel: String = "",
+    val running: Boolean = true,
+    val summary: String = ""
+)
+
 class BrowserViewModel(application: Application) : AndroidViewModel(application) {
 
     private val database = BrowserDatabase.getInstance(application)
@@ -50,7 +66,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         database.sitePermissionDao(),
         database.proxyBankDao(),
         database.bookmarkDao(),
-        database.profileSessionDao()
+        database.profileSessionDao(),
+        database.profileTemplateDao()
     )
 
     private val activeTabIdFlow = MutableStateFlow<String?>(null)
@@ -141,6 +158,156 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             statusMessageFlow.value =
                 "Proxy eliminado del banco; los perfiles que lo usan no se tocan"
         }
+    }
+
+    // Plantillas de perfil y creación en lote. Los perfiles del lote
+    // nacen en disco; el autodetect consulta la salida SOLO a través del
+    // proxy asignado a cada uno (IpQualityClient.fetchExit), nunca
+    // directo, y un fallo no bloquea el resto del lote.
+    val profileTemplates: StateFlow<List<ProfileTemplateEntity>> =
+        repository.profileTemplates.guardDatabaseErrors().stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+    private val showTemplatesFlow = MutableStateFlow(false)
+    val showTemplates: StateFlow<Boolean> = showTemplatesFlow.asStateFlow()
+    private val batchStateFlow = MutableStateFlow<BatchProgressState?>(null)
+    val batchState: StateFlow<BatchProgressState?> = batchStateFlow.asStateFlow()
+    private var batchJob: Job? = null
+
+    fun openTemplates() {
+        showTemplatesFlow.value = true
+    }
+
+    fun dismissTemplates() {
+        if (batchStateFlow.value?.running == true) return
+        showTemplatesFlow.value = false
+        batchStateFlow.value = null
+    }
+
+    fun dismissBatchResult() {
+        batchStateFlow.value = null
+    }
+
+    /** Guarda la configuración del perfil como plantilla con ese nombre. */
+    fun saveTemplateFromProfile(tab: TabProfileEntity, templateName: String) {
+        viewModelScope.launch {
+            val saved = repository.saveTemplateFromProfile(tab, templateName)
+            statusMessageFlow.value = if (saved != null) {
+                "Plantilla \"${saved.name}\" guardada desde \"${tab.label}\""
+            } else {
+                "No se pudo guardar la plantilla"
+            }
+        }
+    }
+
+    fun deleteTemplate(template: ProfileTemplateEntity) {
+        viewModelScope.launch {
+            repository.deleteTemplate(template.id)
+            statusMessageFlow.value =
+                "Plantilla \"${template.name}\" eliminada; " +
+                    "los perfiles creados desde ella no se tocan"
+        }
+    }
+
+    fun createProfilesBatch(
+        template: ProfileTemplateEntity,
+        count: Int,
+        namePattern: String,
+        mode: ProxyAssignmentMode,
+        sameProxy: SavedProxyEntity?,
+        autodetect: Boolean
+    ) {
+        if (batchJob?.isActive == true) return
+        val plan = ProfileTemplateRules.planProxies(
+            count = count,
+            mode = mode,
+            bank = savedProxies.value,
+            sameProxy = sameProxy
+        )
+        if (plan is BatchProxyPlan.Error) {
+            // Banco insuficiente o datos inválidos: no se crea nada.
+            batchStateFlow.value = BatchProgressState(
+                templateName = template.name,
+                running = false,
+                summary = plan.message
+            )
+            return
+        }
+        val assignments = (plan as BatchProxyPlan.Ready).assignments
+        batchStateFlow.value = BatchProgressState(
+            templateName = template.name,
+            total = assignments.size
+        )
+        batchJob = viewModelScope.launch {
+            try {
+                val result = repository.createProfilesFromTemplate(
+                    template = template,
+                    namePattern = namePattern,
+                    assignments = assignments,
+                    autodetect = if (autodetect) {
+                        { proxy ->
+                            IpQualityClient.fetchExit(proxy).map { exit ->
+                                BatchAutodetectOutcome(
+                                    timezoneOverride = exit.timezone,
+                                    locale = ProxyAutodetectRules
+                                        .localeForCountry(exit.countryCode)
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    onProgress = { done, total, label ->
+                        batchStateFlow.value = BatchProgressState(
+                            templateName = template.name,
+                            done = done,
+                            total = total,
+                            lastLabel = label
+                        )
+                    }
+                )
+                val summary = buildString {
+                    append(
+                        "Creados ${result.createdLabels.size} perfiles en " +
+                            "disco desde \"${template.name}\"."
+                    )
+                    if (result.autodetectFailedLabels.isNotEmpty()) {
+                        append(
+                            " El autodetect falló en " +
+                                result.autodetectFailedLabels.joinToString(", ") +
+                                ": nacieron con la zona/idioma de la plantilla."
+                        )
+                    }
+                }
+                batchStateFlow.value = BatchProgressState(
+                    templateName = template.name,
+                    done = result.createdLabels.size,
+                    total = assignments.size,
+                    running = false,
+                    summary = summary
+                )
+                statusMessageFlow.value = summary
+            } catch (e: CancellationException) {
+                val done = batchStateFlow.value?.done ?: 0
+                val summary =
+                    "Lote cancelado: quedaron creados $done de " +
+                        "${assignments.size} perfiles en disco."
+                batchStateFlow.value = BatchProgressState(
+                    templateName = template.name,
+                    done = done,
+                    total = assignments.size,
+                    running = false,
+                    summary = summary
+                )
+                statusMessageFlow.value = summary
+            }
+        }
+    }
+
+    fun cancelProfilesBatch() {
+        batchJob?.cancel()
     }
 
     private val sessionHealthReportFlow = MutableStateFlow<SessionHealthReport?>(null)

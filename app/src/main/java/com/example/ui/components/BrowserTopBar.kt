@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AddBox
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -110,6 +111,7 @@ fun BrowserTopBar(
     onShareLink: () -> Unit,
     onCopyLink: () -> Unit,
     onOpenHistory: () -> Unit,
+    onAddBookmark: () -> Unit = {},
     onOpenProxyBank: () -> Unit = {},
     onFindQueryChange: (String) -> Unit,
     onFindNext: () -> Unit,
@@ -357,6 +359,10 @@ fun BrowserTopBar(
                                 menuExpanded = false
                                 onOpenHistory()
                             },
+                            onAddBookmark = {
+                                menuExpanded = false
+                                onAddBookmark()
+                            },
                             onOpenProxyBank = {
                                 menuExpanded = false
                                 onOpenProxyBank()
@@ -407,6 +413,7 @@ private fun ChromeOverflowMenu(
     onShareLink: () -> Unit,
     onCopyLink: () -> Unit,
     onOpenHistory: () -> Unit,
+    onAddBookmark: () -> Unit = {},
     onOpenProxyBank: () -> Unit = {}
 ) {
     val proxySummary = activeTab?.toProxyConfig()?.let { cfg ->
@@ -655,6 +662,24 @@ private fun ChromeOverflowMenu(
             },
             onClick = onOpenHistory,
             modifier = Modifier.testTag("menu_history")
+        )
+
+        DropdownMenuItem(
+            text = {
+                Text(
+                    text = stringResource(R.string.menu_add_bookmark),
+                    color = SlateTextPrimary
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.BookmarkAdd,
+                    contentDescription = null,
+                    tint = SlateTextSecondary
+                )
+            },
+            onClick = onAddBookmark,
+            modifier = Modifier.testTag("menu_add_bookmark")
         )
 
         DropdownMenuItem(

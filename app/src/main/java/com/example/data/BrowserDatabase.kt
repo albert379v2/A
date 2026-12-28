@@ -23,27 +23,28 @@ object DatabaseErrorRules {
 }
 
 /**
- * Base de datos de perfiles. La versión actual es la 9 y las migraciones
- * conocidas cubren 2 -> 3 -> 4 -> 5 -> 6 -> 7 -> 8 -> 9 (la 2 fue la primera
+ * Base de datos de perfiles. La versión actual es la 10 y las migraciones
+ * conocidas cubren 2 -> 3 -> 4 -> 5 -> 6 -> 7 -> 8 -> 9 -> 10 (la 2 fue la primera
  * versión en el repo; la 5 agregó history_entries, historial por
  * contenedor, la 6 site_permissions, decisiones de permisos por
  * contenedor+origen, la 7 saved_proxies, el banco de proxies
  * reutilizables, y la 8 la organización de la lista: carpeta, etiquetas,
- * estado y fijado por perfil, y la 9 el editor por secciones: nota,
- * URL de inicio, buscador y guardar historial por perfil).
+ * estado y fijado por perfil, la 9 el editor por secciones: nota,
+ * URL de inicio, buscador y guardar historial por perfil, y la 10 los
+ * marcadores y las sesiones anteriores por contenedor).
  *
  * NO se usa fallback destructivo: si un salto de esquema no tiene migración,
  * Room lanza IllegalStateException al abrir y los datos quedan intactos en
  * disco. La UI muestra ese error en vez de borrar perfiles y proxies.
  *
- * Cómo agregar la próxima migración (p. ej. 9 -> 10):
- * 1. Cambia la entidad y sube `version` a 10.
- * 2. Escribe MIGRATION_9_10 con el SQL que transforma el esquema 9 en el 10
+ * Cómo agregar la próxima migración (p. ej. 10 -> 11):
+ * 1. Cambia la entidad y sube `version` a 11.
+ * 2. Escribe MIGRATION_10_11 con el SQL que transforma el esquema 10 en el 11
  *    sin perder filas (ALTER TABLE ... ADD COLUMN ... DEFAULT ..., o
  *    recrear la tabla copiando datos si el cambio es mayor).
- * 3. Agrega MIGRATION_9_10 a [ALL_MIGRATIONS].
+ * 3. Agrega MIGRATION_10_11 a [ALL_MIGRATIONS].
  * 4. Compila: Room exporta el esquema nuevo a
- *    app/schemas/com.example.data.BrowserDatabase/10.json. El CI lo commitea
+ *    app/schemas/com.example.data.BrowserDatabase/11.json. El CI lo commitea
  *    automáticamente tras mergear a main (PR #14); no hay que compilar
  *    localmente.
  * 5. Agrega un caso en BrowserDatabaseMigrationTest que abra una base de la
@@ -54,9 +55,11 @@ object DatabaseErrorRules {
         TabProfileEntity::class,
         HistoryEntryEntity::class,
         SitePermissionEntity::class,
-        SavedProxyEntity::class
+        SavedProxyEntity::class,
+        BookmarkEntity::class,
+        ProfileSessionEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = true
 )
 abstract class BrowserDatabase : RoomDatabase() {
@@ -64,6 +67,8 @@ abstract class BrowserDatabase : RoomDatabase() {
     abstract fun historyDao(): HistoryDao
     abstract fun sitePermissionDao(): SitePermissionDao
     abstract fun proxyBankDao(): ProxyBankDao
+    abstract fun bookmarkDao(): BookmarkDao
+    abstract fun profileSessionDao(): ProfileSessionDao
 
     companion object {
         val MIGRATION_2_3 = object : Migration(2, 3) {
@@ -182,10 +187,46 @@ abstract class BrowserDatabase : RoomDatabase() {
             }
         }
 
+
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Marcadores y sesiones anteriores por contenedor.
+                // Tablas nuevas: perfiles, proxies, historial, permisos
+                // y banco no se tocan.
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `bookmarks` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`contextId` TEXT NOT NULL, `url` TEXT NOT NULL, " +
+                        "`title` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                        "`index_bookmarks_contextId_url` " +
+                        "ON `bookmarks` (`contextId`, `url`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS " +
+                        "`index_bookmarks_contextId_createdAt` " +
+                        "ON `bookmarks` (`contextId`, `createdAt`)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `profile_sessions` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`contextId` TEXT NOT NULL, `url` TEXT NOT NULL, " +
+                        "`title` TEXT NOT NULL, `closedAt` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS " +
+                        "`index_profile_sessions_contextId_closedAt` " +
+                        "ON `profile_sessions` (`contextId`, `closedAt`)"
+                )
+            }
+        }
+
         /** Todas las migraciones conocidas, en orden. Sin fallback destructivo. */
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
-            MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9
+            MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10
         )
 
         @Volatile

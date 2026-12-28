@@ -53,12 +53,11 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
-      // Sufijo de prueba: el APK debug se instala junto a la versión
-      // instalada (applicationId distinto, datos separados) sin tocar la
-      // identidad de producción. Quitar estas dos líneas cuando ya no se
-      // necesite probar en paralelo.
-      applicationIdSuffix = ".test"
-      versionNameSuffix = "-test"
+      // Sufijo de prueba 2: el APK debug se instala junto a VaultTab y
+      // VaultTab Prueba (applicationId distinto, datos separados) sin tocar
+      // la identidad de producción ni las sesiones ya instaladas.
+      applicationIdSuffix = ".test2"
+      versionNameSuffix = "-test2"
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")

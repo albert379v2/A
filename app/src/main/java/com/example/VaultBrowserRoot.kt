@@ -43,6 +43,7 @@ import com.example.ui.components.ContextMenuDialog
 import com.example.ui.components.HistoryDialog
 import com.example.ui.components.CloseTabConfirmDialog
 import com.example.ui.components.ProfileEditorDialog
+import com.example.ui.components.ProfileTemplatesDialog
 import com.example.ui.components.ProxyBankDialog
 import com.example.ui.components.RenameTabDialog
 import com.example.ui.components.SessionHealthDialog
@@ -78,6 +79,9 @@ internal fun VaultBrowserRoot(
     val previousSessions by viewModel.previousSessions.collectAsStateWithLifecycle()
     val savedProxies by viewModel.savedProxies.collectAsStateWithLifecycle()
     val showProxyBank by viewModel.showProxyBank.collectAsStateWithLifecycle()
+    val profileTemplates by viewModel.profileTemplates.collectAsStateWithLifecycle()
+    val showTemplates by viewModel.showTemplates.collectAsStateWithLifecycle()
+    val batchState by viewModel.batchState.collectAsStateWithLifecycle()
     val activeTab = uiState.activeTab
     val activeLiveState = activeTab?.let { uiState.liveStates[it.id] } ?: TabLiveState()
     // Fullscreen DOM de la pestaña visible: sin barra superior y con las
@@ -427,6 +431,13 @@ internal fun VaultBrowserRoot(
                             statusLabel = status,
                             isPinned = pinned
                         )
+                    },
+                    onOpenTemplates = {
+                        viewModel.openTemplates()
+                    },
+                    templateCount = profileTemplates.size,
+                    onSaveAsTemplate = { tab, templateName ->
+                        viewModel.saveTemplateFromProfile(tab, templateName)
                     }
                 )
             }
@@ -555,6 +566,32 @@ internal fun VaultBrowserRoot(
                         }
                     }
                 }
+            )
+        }
+
+        // Plantillas y creación en lote: perfiles nuevos en disco,
+        // sin abrirse ni consumir límite de pestañas.
+        if (showTemplates) {
+            ProfileTemplatesDialog(
+                templates = profileTemplates,
+                savedProxies = savedProxies,
+                batchState = batchState,
+                onDismiss = { viewModel.dismissTemplates() },
+                onDeleteTemplate = { template ->
+                    viewModel.deleteTemplate(template)
+                },
+                onCreateBatch = { template, count, pattern, mode, sameProxy, autodetect ->
+                    viewModel.createProfilesBatch(
+                        template = template,
+                        count = count,
+                        namePattern = pattern,
+                        mode = mode,
+                        sameProxy = sameProxy,
+                        autodetect = autodetect
+                    )
+                },
+                onCancelBatch = { viewModel.cancelProfilesBatch() },
+                onDismissBatchResult = { viewModel.dismissBatchResult() }
             )
         }
 

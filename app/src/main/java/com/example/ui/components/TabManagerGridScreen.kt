@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.CopyAll
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Language
@@ -129,6 +130,10 @@ fun TabManagerGridScreen(
         statusLabel: String,
         isPinned: Boolean
     ) -> Unit = { _, _, _, _, _ -> },
+    onOpenTemplates: () -> Unit = {},
+    templateCount: Int = 0,
+    onSaveAsTemplate: (tab: TabProfileEntity, templateName: String) -> Unit =
+        { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val barrierInteractionSource = remember { MutableInteractionSource() }
@@ -136,6 +141,7 @@ fun TabManagerGridScreen(
     // null = todas las carpetas, "" = sin carpeta, otro = esa carpeta.
     var selectedFolder by remember { mutableStateOf<String?>(null) }
     var organizingTab by remember { mutableStateOf<TabProfileEntity?>(null) }
+    var savingTemplateTab by remember { mutableStateOf<TabProfileEntity?>(null) }
 
     val allProfiles = openTabs + archivedProfiles
     val folders = remember(allProfiles) { ProfileOrganization.foldersOf(allProfiles) }
@@ -244,9 +250,23 @@ fun TabManagerGridScreen(
                         .testTag("grid_proxy_bank_button")
                 ) {
                     Text(
-                        text = "Banco de proxies ($savedProxyCount)",
+                        text = "Banco ($savedProxyCount)",
                         style = MaterialTheme.typography.labelMedium,
                         color = AmberProxy
+                    )
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+
+                TextButton(
+                    onClick = onOpenTemplates,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("grid_templates_button")
+                ) {
+                    Text(
+                        text = "Plantillas ($templateCount)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CyberTeal
                     )
                 }
                 Spacer(modifier = Modifier.width(4.dp))
@@ -406,6 +426,7 @@ fun TabManagerGridScreen(
                             onStop = { onRequestCloseTab(tab) },
                             onOrganize = { organizingTab = tab },
                             onClone = { onCloneProfile(tab) },
+                            onSaveAsTemplate = { savingTemplateTab = tab },
                             onEditConfig = { onEditTabConfig(tab) },
                             onDelete = null
                         )
@@ -435,6 +456,7 @@ fun TabManagerGridScreen(
                                 onStop = { onRestoreArchived(archived) },
                                 onOrganize = { organizingTab = archived },
                                 onClone = { onCloneProfile(archived) },
+                                onSaveAsTemplate = { savingTemplateTab = archived },
                                 onEditConfig = { onEditArchived(archived) },
                                 onDelete = { onDeleteArchived(archived) }
                             )
@@ -456,6 +478,69 @@ fun TabManagerGridScreen(
             }
         )
     }
+
+    savingTemplateTab?.let { tab ->
+        SaveAsTemplateDialog(
+            tab = tab,
+            onDismiss = { savingTemplateTab = null },
+            onSave = { name ->
+                onSaveAsTemplate(tab, name)
+                savingTemplateTab = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun SaveAsTemplateDialog(
+    tab: TabProfileEntity,
+    onDismiss: () -> Unit,
+    onSave: (templateName: String) -> Unit
+) {
+    var name by remember(tab.id) {
+        mutableStateOf("Plantilla de ${tab.label}")
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Guardar como plantilla") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Guarda la configuración de «${tab.label}» " +
+                        "(dispositivo, idioma, buscador, carpeta, " +
+                        "etiquetas…) como base para crear perfiles en " +
+                        "lote. No guarda su proxy, sesión ni historial. " +
+                        "Si ya existe una plantilla con ese nombre, se " +
+                        "actualiza.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SlateTextSecondary
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Nombre de la plantilla") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("template_name_field")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(name) },
+                enabled = name.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = CyberTeal,
+                    contentColor = OnCyberTeal
+                ),
+                modifier = Modifier.testTag("template_save_button")
+            ) { Text("Guardar") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
 }
 
 @Composable
@@ -522,6 +607,7 @@ private fun ProfileRow(
     onStop: () -> Unit,
     onOrganize: () -> Unit,
     onClone: () -> Unit,
+    onSaveAsTemplate: () -> Unit = {},
     onEditConfig: () -> Unit,
     onDelete: (() -> Unit)?
 ) {
@@ -730,6 +816,16 @@ private fun ProfileRow(
                         onClick = {
                             menuExpanded = false
                             onClone()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Guardar como plantilla") },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.CopyAll, contentDescription = null)
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onSaveAsTemplate()
                         }
                     )
                     DropdownMenuItem(

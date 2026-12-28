@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.graphics.Bitmap
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import java.io.File
@@ -18,7 +19,10 @@ class TabProfileRepository(
     // Opcionales como los anteriores: la app siempre los pasa. Sin ellos
     // no hay marcadores ni sesiones anteriores (listas vacías).
     private val bookmarkDao: BookmarkDao? = null,
-    private val profileSessionDao: ProfileSessionDao? = null
+    private val profileSessionDao: ProfileSessionDao? = null,
+    // Opcional como los anteriores: la app siempre lo pasa. Sin él no
+    // hay plantillas (lista vacía y guardar no hace nada).
+    private val profileTemplateDao: ProfileTemplateDao? = null
 ) {
     companion object {
         const val MAX_OPEN_TABS = 10
@@ -66,11 +70,33 @@ class TabProfileRepository(
         val openTabs = dao.getOpenTabsSync()
         if (openTabs.size >= MAX_OPEN_TABS) return null
 
-        val nextSlot = suggestNextSlotNumber()
-        val tabId = "tab_$nextSlot"
+        val profile = profileFromConfig(
+            config = config,
+            slotNumber = suggestNextSlotNumber(),
+            isOpen = true,
+            sortOrder = (openTabs.maxOfOrNull { it.sortOrder } ?: 0) + 1
+        )
+        storageManager.ensureProfileDirectory(profile.profileDirName, profile.contextId)
+        dao.upsert(profile)
+        return profile
+    }
+
+    /**
+     * Fila de perfil nuevo desde una configuración: identidad propia
+     * (id por slot, contextId único, directorio propio) y campos
+     * normalizados igual que en el editor. No guarda nada: quien llama
+     * crea el directorio y hace upsert. [isOpen] false = queda en disco
+     * sin consumir límite de pestañas (clon y lote).
+     */
+    private fun profileFromConfig(
+        config: NewTabProfileConfig,
+        slotNumber: Int,
+        isOpen: Boolean,
+        sortOrder: Int
+    ): TabProfileEntity {
+        val tabId = "tab_$slotNumber"
         val uniqueSuffix = java.lang.Long.toString(System.currentTimeMillis(), 36) +
             kotlin.random.Random.nextInt(100, 999).toString(36)
-        val uniqueContextId = "ctx_${nextSlot}_$uniqueSuffix"
         // URL de inicio del editor; si está vacía se respeta la URL
         // inicial heredada y, en su defecto, la página del buscador.
         val normalizedStartUrl = ProfileSettingsRules.normalizeStartUrl(config.startUrl)
@@ -80,14 +106,13 @@ class TabProfileRepository(
                 ProfileSettingsRules.normalizeStartUrl(config.initialUrl)
             else -> config.searchEngine.homeUrl
         }
-
-        val profile = TabProfileEntity(
+        return TabProfileEntity(
             id = tabId,
-            slotNumber = nextSlot,
-            label = config.label.trim().ifEmpty { "Contenedor $nextSlot" },
+            slotNumber = slotNumber,
+            label = config.label.trim().ifEmpty { "Contenedor $slotNumber" },
             currentUrl = normalizedUrl,
             pageTitle = if (config.isIncognito) "Incógnito · Nueva pestaña" else "Nueva pestaña",
-            contextId = uniqueContextId,
+            contextId = "ctx_${slotNumber}_$uniqueSuffix",
             profileDirName = tabId,
             proxyType = config.proxyConfig.type.name,
             proxyHost = config.proxyConfig.host.trim(),
@@ -110,13 +135,10 @@ class TabProfileRepository(
             startUrl = normalizedStartUrl,
             searchEngine = config.searchEngine.name,
             saveHistory = config.saveHistory,
-            isOpen = true,
-            sortOrder = (openTabs.maxOfOrNull { it.sortOrder } ?: 0) + 1,
+            isOpen = isOpen,
+            sortOrder = sortOrder,
             lastAccessedAt = System.currentTimeMillis()
         )
-        storageManager.ensureProfileDirectory(profile.profileDirName, profile.contextId)
-        dao.upsert(profile)
-        return profile
     }
 
     /**
@@ -648,6 +670,167 @@ class TabProfileRepository(
 
     suspend fun deleteSavedProxy(id: Long) {
         proxyBankDao?.deleteById(id)
+    }
+
+    // --- Plantillas de perfil y creación en lote -----------------------
+    // La plantilla es solo configuración base con nombre: sin proxy,
+    // semilla, contenedor ni sesión. Cada perfil del lote nace en disco
+    // (isOpen = false) con identidad propia y no consume el límite de
+    // pestañas abiertas; abrirlo respeta ese límite como cualquier
+    // restauración.
+
+    val profileTemplates: Flow<List<ProfileTemplateEntity>> =
+        profileTemplateDao?.observeAll() ?: flowOf(emptyList())
+
+    /**
+     * Guarda la plantilla; si ya existe una con ese nombre la actualiza
+     * (guardar dos veces con el mismo nombre es "reemplazar la base").
+     * Devuelve la plantilla guardada o null sin DAO/nombre vacío.
+     */
+    suspend fun saveTemplate(
+        template: ProfileTemplateEntity
+    ): ProfileTemplateEntity? {
+        val dao = profileTemplateDao ?: return null
+        val name = ProfileTemplateRules.normalizeTemplateName(template.name)
+        if (name.isEmpty()) return null
+        val now = System.currentTimeMillis()
+        val normalized = template.copy(
+            name = name,
+            note = ProfileSettingsRules.normalizeNote(template.note),
+            folderName = ProfileOrganization.normalizeFolder(template.folderName),
+            tagsCsv = ProfileOrganization.formatTags(template.tagsCsv),
+            statusLabel = ProfileOrganization.normalizeStatus(template.statusLabel),
+            startUrl = ProfileSettingsRules.normalizeStartUrl(template.startUrl),
+            updatedAt = now
+        )
+        val existing = dao.getByName(name)
+        return if (existing == null) {
+            val id = dao.insert(normalized.copy(id = 0, createdAt = now))
+            if (id == -1L) null else dao.getByName(name)
+        } else {
+            dao.update(
+                id = existing.id,
+                namePattern = normalized.namePattern,
+                devicePreset = normalized.devicePreset,
+                customUserAgent = normalized.customUserAgent,
+                localeCode = normalized.localeCode,
+                timezoneOverride = normalized.timezoneOverride,
+                isIncognito = normalized.isIncognito,
+                antiFingerprint = normalized.antiFingerprint,
+                blockWebRtc = normalized.blockWebRtc,
+                note = normalized.note,
+                folderName = normalized.folderName,
+                tagsCsv = normalized.tagsCsv,
+                statusLabel = normalized.statusLabel,
+                startUrl = normalized.startUrl,
+                searchEngine = normalized.searchEngine,
+                saveHistory = normalized.saveHistory,
+                proxyAssignmentMode = normalized.proxyAssignmentMode,
+                sameProxyId = normalized.sameProxyId,
+                updatedAt = now
+            )
+            dao.getByName(name)
+        }
+    }
+
+    /** Guarda la configuración de un perfil existente como plantilla. */
+    suspend fun saveTemplateFromProfile(
+        profile: TabProfileEntity,
+        templateName: String
+    ): ProfileTemplateEntity? {
+        // Re-read: la plantilla copia la configuración tal como está
+        // guardada, no una foto vieja de la lista.
+        val fresh = dao.getProfileById(profile.id) ?: return null
+        return saveTemplate(
+            ProfileTemplateRules.templateFromProfile(fresh, templateName)
+        )
+    }
+
+    suspend fun deleteTemplate(templateId: Long) {
+        profileTemplateDao?.deleteById(templateId)
+    }
+
+    /**
+     * Crea [assignments].size perfiles en disco desde la plantilla, en
+     * orden y uno por uno. [assignments] ya viene validado por
+     * [ProfileTemplateRules.planProxies] (null = directo): aquí no se
+     * decide el reparto ni se crea nada si el plan era error.
+     *
+     * Si [autodetect] no es null y el perfil lleva proxy, se consulta la
+     * salida a través de ESE proxy (la función que pasa el ViewModel
+     * nunca conecta directo) y se aplican zona/idioma detectados. Si
+     * falla, el perfil se crea igual con lo de la plantilla y su nombre
+     * queda en [BatchCreateResult.autodetectFailedLabels]: un proxy
+     * caído no bloquea todo el lote.
+     *
+     * Cancelar la corrutina detiene el lote entre perfiles; los ya
+     * creados quedan creados (el progreso ya lo contó).
+     */
+    suspend fun createProfilesFromTemplate(
+        template: ProfileTemplateEntity,
+        namePattern: String,
+        assignments: List<ProxyConfig?>,
+        autodetect: (suspend (ProxyConfig) -> Result<BatchAutodetectOutcome>)? = null,
+        onProgress: (done: Int, total: Int, label: String) -> Unit = { _, _, _ -> }
+    ): BatchCreateResult {
+        require(assignments.isNotEmpty()) { "El lote no puede estar vacío." }
+        require(assignments.size <= ProfileTemplateRules.MAX_BATCH_SIZE) {
+            "Máximo ${ProfileTemplateRules.MAX_BATCH_SIZE} perfiles por lote."
+        }
+        val usedSeeds = dao.getAllProfilesSync()
+            .map { it.fingerprintSeed }
+            .toMutableSet()
+        val created = mutableListOf<String>()
+        val autodetectFailed = mutableListOf<String>()
+
+        assignments.forEachIndexed { index, proxy ->
+            kotlinx.coroutines.currentCoroutineContext()
+                .ensureActive()
+            val label = ProfileTemplateRules.labelFor(namePattern, index + 1)
+            var timezone = template.timezoneOverride
+            var locale = template.toProfileLocale()
+            if (autodetect != null && proxy != null && proxy.isConfigured) {
+                val detected = autodetect(proxy)
+                val outcome = detected.getOrNull()
+                if (outcome == null) {
+                    autodetectFailed += label
+                } else {
+                    if (outcome.timezoneOverride.isNotBlank()) {
+                        timezone = outcome.timezoneOverride
+                    }
+                    outcome.locale?.let { locale = it }
+                }
+            }
+            var seed = kotlin.random.Random.nextInt(10000, 999999)
+            while (!usedSeeds.add(seed)) {
+                seed = kotlin.random.Random.nextInt(10000, 999999)
+            }
+            val config = ProfileTemplateRules.configFor(
+                template = template,
+                label = label,
+                proxy = proxy,
+                fingerprintSeed = seed,
+                timezoneOverride = timezone,
+                locale = locale
+            )
+            val profile = profileFromConfig(
+                config = config,
+                slotNumber = suggestNextSlotNumber(),
+                isOpen = false,
+                sortOrder = 0
+            )
+            storageManager.ensureProfileDirectory(
+                profile.profileDirName,
+                profile.contextId
+            )
+            dao.upsert(profile)
+            created += profile.label
+            onProgress(created.size, assignments.size, profile.label)
+        }
+        return BatchCreateResult(
+            createdLabels = created,
+            autodetectFailedLabels = autodetectFailed
+        )
     }
 
     fun getProfileDirectory(profileDirName: String): File =
